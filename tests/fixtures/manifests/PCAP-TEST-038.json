@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-038",
+  "file_name": "tls-incomplete.pcap",
+  "category": "tls",
+  "format": "PCAP",
+  "description": "TCP three-way plus ClientHello only, server never responds",
+  "source": "synthesized by tests/fixtures/synth.rs, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "TCP", "TLS"],
+  "expected_packets": 4,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "sha256": "2826be3eef987f9b141bc5b75af5cf1b8edfb396bfd28ff97a2e9a3b5682b6ea",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "PCAP-PLAN-001 A2.8 tls-incomplete fixture. EOF marks exchange Incomplete."
+}

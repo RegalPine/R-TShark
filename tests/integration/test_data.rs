@@ -316,11 +316,17 @@ fn the_expected_protocols_are_read_out_of_the_frames() {
             continue;
         }
         // The same bytes-level claim `samples.rs` makes: Ethernet carrying IPv4
-        // carrying TCP, read out of the frame rather than trusted from a name.
+        // carrying the declared transport, read out of the frame rather than
+        // trusted from a name.
+        let expected_proto: u8 = if protocols.contains(&"UDP") { 17 } else { 6 };
         for frame in &frames {
             assert_eq!(frame[12..14], [0x08, 0x00], "{id}: ethertype is IPv4");
             assert_eq!(frame[14], 0x45, "{id}: IPv4 with a 20 byte header");
-            assert_eq!(frame[14 + 9], 6, "{id}: next protocol is TCP");
+            assert_eq!(
+                frame[14 + 9],
+                expected_proto,
+                "{id}: next protocol matches the declared transport",
+            );
         }
     }
 }

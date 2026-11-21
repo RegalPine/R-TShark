@@ -8,8 +8,9 @@
 use pcap_adapter_filesystem::{AuthorizedAnalyzer, CaptureRoots};
 use pcap_adapter_tshark::{OutputFormat, TsharkAdapter};
 use pcap_application::{
-    AggregateLimits, CaptureService, FlowService, PacketService, SessionService, StatisticsService,
-    TaskRegistry, TaskService, DEFAULT_CANCEL_GRACE, DEFAULT_MAX_TASKS, MAX_OFFSET,
+    AggregateLimits, CaptureService, ExchangeConfig, FlowService, PacketService, SessionService,
+    StatisticsService, TaskRegistry, TaskService, DEFAULT_CANCEL_GRACE, DEFAULT_MAX_TASKS,
+    MAX_OFFSET,
 };
 use pcap_infrastructure::AppConfig;
 use pcap_mcp::{Bounds, Handlers, PcapMcp, Services};
@@ -68,6 +69,7 @@ pub async fn build(config: &AppConfig) -> Result<Application, CompositionError> 
     let sessions = Arc::new(
         SessionService::new(summary_port(&analyzer))
             .with_observation(observe_port(&analyzer))
+            .with_exchanges(ExchangeConfig::default())
             .with_limits(limits),
     );
     let flows = Arc::new(

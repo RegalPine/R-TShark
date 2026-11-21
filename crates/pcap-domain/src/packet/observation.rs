@@ -212,12 +212,53 @@ impl TransportObservation {
     }
 }
 
-/// Application-layer protocol seen on a record (§8.7). Structured per-protocol
-/// observations arrive with their analysing phase (PCAP-PLAN-001 A2); until
-/// then a named protocol is all the record claims. Missing application fields
-/// never invalidate the record (§8.7).
+/// SD-004 §5.2 DNS transaction correlation fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DnsFields {
+    /// `dns.id` transaction identifier.
+    pub transaction_id: u16,
+    /// DNS flags response bit (0x8000): true when this is a response.
+    pub is_response: bool,
+    /// `dns.qry.name` queried name.
+    pub query_name: Option<String>,
+    /// `dns.qry.type` query type number (A=1, AAAA=28).
+    pub query_type: Option<u16>,
+    /// `dns.flags` RCODE bits 0-3, only meaningful when `is_response`.
+    pub response_code: Option<u8>,
+}
+
+/// SD-004 §6.2, §6.8 TLS visible fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TlsFields {
+    /// `tls.record.content_type`: 20=CCS, 21=Alert, 22=Handshake, 23=AppData.
+    pub content_type: Option<u8>,
+    /// `tls.handshake.type`: 1=ClientHello, 2=ServerHello.
+    pub handshake_type: Option<u8>,
+    /// `tls.handshake.extensions_server_name` (SNI).
+    pub server_name: Option<String>,
+}
+
+/// SD-004 §7.2 HTTP/1.x visible fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpFields {
+    /// `http.request.method` (non-empty on request).
+    pub request_method: Option<String>,
+    /// `http.request.uri`.
+    pub request_uri: Option<String>,
+    /// `http.response.code` (non-empty on response).
+    pub status_code: Option<u16>,
+    /// `http.host`.
+    pub host: Option<String>,
+}
+
+/// Application-layer protocol seen on a record (§8.7, SD-004 §2).
+/// Structured variants carry the fields needed by the exchange engine (A2).
+/// Missing application fields never invalidate the record (§8.7).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApplicationObservation {
+    Dns(DnsFields),
+    Tls(TlsFields),
+    Http(HttpFields),
     Other { protocol_name: String },
 }
 

@@ -4,6 +4,7 @@
 //! stays `not_observed`, and a session whose close was never captured stays
 //! `incomplete`. Sessions are ranked by the traffic they carry so a bounded
 //! report still names the heaviest conversations.
+use crate::execution::exchange::{analyse_exchanges, ExchangeAnalysisOutcome, ExchangeConfig};
 use crate::execution::registry::{ProgressReporter, TaskCompletion, TaskResult};
 use crate::execution::scan::scan;
 use crate::execution::transport::{
@@ -55,6 +56,9 @@ pub struct SessionAnalysis {
     /// Behaviour facts and UDP pseudo-session activity measured through the
     /// observation port; absent when the deployment did not wire one.
     pub transport: Option<TransportAnalysisOutcome>,
+    /// Protocol exchange analysis; absent when the deployment did not wire
+    /// exchange support.
+    pub exchanges: Option<ExchangeAnalysisOutcome>,
 }
 
 impl SessionAnalysis {
@@ -72,6 +76,7 @@ impl SessionAnalysis {
             breakdown: SessionBreakdown::default(),
             top_n: 0,
             transport: None,
+            exchanges: None,
         }
     }
 
@@ -195,6 +200,7 @@ impl SessionAccumulator {
             unreported: self.unreported,
             breakdown,
             transport: None,
+            exchanges: None,
         }
     }
 }
@@ -239,6 +245,7 @@ const fn bump(count: PacketCount) -> PacketCount {
 pub struct SessionService {
     analyzer: Arc<dyn PacketAnalyzer>,
     observation: Option<Arc<dyn PacketObservationAnalyzer>>,
+    exchange_config: Option<ExchangeConfig>,
     limits: AggregateLimits,
 }
 
@@ -247,6 +254,7 @@ impl SessionService {
         Self {
             analyzer,
             observation: None,
+            exchange_config: None,
             limits: AggregateLimits::default(),
         }
     }
@@ -256,6 +264,13 @@ impl SessionService {
     #[must_use]
     pub fn with_observation(mut self, observation: Arc<dyn PacketObservationAnalyzer>) -> Self {
         self.observation = Some(observation);
+        self
+    }
+
+    /// Enables protocol exchange analysis (A2.7). Requires `with_observation`.
+    #[must_use]
+    pub fn with_exchanges(mut self, config: ExchangeConfig) -> Self {
+        self.exchange_config = Some(config);
         self
     }
 
@@ -309,17 +324,31 @@ impl SessionService {
                     &scope.source,
                     filter.clone(),
                     Some(budget.saturating_add(1)),
-                    cancel,
+                    cancel.clone(),
                 );
                 Some(analyse_transport(events, TransportAnalysisConfig::default()).await)
             }
             None => None,
+        };
+        let exchanges = match (&self.observation, &self.exchange_config) {
+            (Some(port), Some(config)) => {
+                let events = observation_stream(
+                    port.as_ref(),
+                    &scope.source,
+                    filter.clone(),
+                    Some(budget.saturating_add(1)),
+                    cancel,
+                );
+                Some(analyse_exchanges(events, config).await)
+            }
+            _ => None,
         };
         let result = report
             .result(scope.scope(filter.as_deref(), Some(budget)))
             .with_termination(accumulator.termination_for(report.termination));
         let mut analysis = accumulator.report(result);
         analysis.transport = transport;
+        analysis.exchanges = exchanges;
         Ok(analysis)
     }
 }

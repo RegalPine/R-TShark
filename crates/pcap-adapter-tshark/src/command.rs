@@ -67,6 +67,11 @@ pub enum FieldRole {
     TcpPayloadLength,
     TcpWindowSize,
     UdpLength,
+    DnsQueryType,
+    TlsContentType,
+    TlsServerName,
+    HttpRequestUri,
+    HttpRequestHost,
     /// Any column that proves the engine dissected DNS on this record; batch A1
     /// only needs the protocol's existence, not its fields (PCAP-SD-002 §8.7).
     DnsEvidence,
@@ -122,9 +127,17 @@ pub const SUMMARY_FIELDS: &[FieldSpec] = &[
     field("dns.id", FieldRole::DnsEvidence),
     field("dns.flags", FieldRole::DnsEvidence),
     field("dns.qry.name", FieldRole::DnsEvidence),
+    field("dns.qry.type", FieldRole::DnsQueryType),
     field("tls.handshake.type", FieldRole::TlsEvidence),
+    field("tls.record.content_type", FieldRole::TlsContentType),
+    field(
+        "tls.handshake.extensions_server_name",
+        FieldRole::TlsServerName,
+    ),
     field("http.request.method", FieldRole::HttpEvidence),
+    field("http.request.uri", FieldRole::HttpRequestUri),
     field("http.response.code", FieldRole::HttpEvidence),
+    field("http.host", FieldRole::HttpRequestHost),
     // The summary column is not a packet field: TShark only exposes it through
     // the virtual column name, and asking for `frame.info` makes the engine
     // reject the whole invocation.
@@ -315,9 +328,14 @@ const ALLOWED_FIELDS: &[&str] = &[
     "dns.id",
     "dns.flags",
     "dns.qry.name",
+    "dns.qry.type",
     "tls.handshake.type",
+    "tls.record.content_type",
+    "tls.handshake.extensions_server_name",
     "http.request.method",
+    "http.request.uri",
     "http.response.code",
+    "http.host",
 ];
 
 #[cfg(test)]
@@ -406,11 +424,21 @@ mod tests {
                 "-e",
                 "dns.qry.name",
                 "-e",
+                "dns.qry.type",
+                "-e",
                 "tls.handshake.type",
+                "-e",
+                "tls.record.content_type",
+                "-e",
+                "tls.handshake.extensions_server_name",
                 "-e",
                 "http.request.method",
                 "-e",
+                "http.request.uri",
+                "-e",
                 "http.response.code",
+                "-e",
+                "http.host",
                 "-e",
                 "_ws.col.Info",
                 "-c",
@@ -567,8 +595,13 @@ mod tests {
             "tcp.window_size_value",
             "udp.length",
             "dns.id",
+            "dns.qry.type",
             "tls.handshake.type",
+            "tls.record.content_type",
+            "tls.handshake.extensions_server_name",
             "http.request.method",
+            "http.request.uri",
+            "http.host",
         ] {
             assert!(names.contains(&required), "{required} is not requested");
         }

@@ -294,7 +294,7 @@ async fn a_real_engine_reads_the_committed_samples() {
     };
     let dir = temp_dir("real");
     let samples = synth::write_into(&dir);
-    assert_eq!(samples.len(), 11, "every committed sample was written");
+    assert_eq!(samples.len(), 22, "every committed sample was written");
     let adapter = TsharkAdapter::with_executable(&engine, Duration::from_secs(60));
 
     // §12.1 items 1 and 2: the executable runs and states a version.
@@ -408,7 +408,7 @@ async fn a_real_engine_standardizes_the_committed_samples() {
     };
     let dir = temp_dir("real-observe");
     let samples = synth::write_into(&dir);
-    assert_eq!(samples.len(), 11, "every committed sample was written");
+    assert_eq!(samples.len(), 22, "every committed sample was written");
     let adapter = TsharkAdapter::with_executable(&engine, Duration::from_secs(60));
     // The banner and the field table are both consulted during verification.
     adapter.verify().await.expect("a version banner");

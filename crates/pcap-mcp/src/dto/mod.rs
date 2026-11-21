@@ -328,6 +328,44 @@ pub struct UdpSummaryRow {
     pub released_windows: u64,
 }
 
+/// DNS exchange row rendered by `session_analyze` when exchange analysis is wired.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DnsExchangeRow {
+    pub transaction_id: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_code: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rtt_ms: Option<i64>,
+    pub state: String,
+}
+
+/// TLS exchange row rendered by `session_analyze` when exchange analysis is wired.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TlsExchangeRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_name: Option<String>,
+    pub state: String,
+    pub completion_confidence: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rtt_ms: Option<i64>,
+}
+
+/// HTTP exchange row rendered by `session_analyze` when exchange analysis is wired.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HttpExchangeRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_code: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+    pub state: String,
+}
+
 /// `traffic_get_statistics` payload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct StatisticsData {
@@ -458,6 +496,15 @@ pub struct SessionData {
     pub udp: Option<UdpSummaryRow>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub observation_limits: Vec<String>,
+    /// DNS exchange rows; absent when exchange analysis was not wired.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns_exchanges: Option<Vec<DnsExchangeRow>>,
+    /// TLS exchange rows; absent when exchange analysis was not wired.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_exchanges: Option<Vec<TlsExchangeRow>>,
+    /// HTTP exchange rows; absent when exchange analysis was not wired.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_exchanges: Option<Vec<HttpExchangeRow>>,
 }
 
 /// `flow_analyze` and `session_analyze` payload: the accepted task.

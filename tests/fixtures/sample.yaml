@@ -191,3 +191,190 @@ expected:
     - TCP
 license: project-test-fixture
 generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: dns-normal-001
+file: dns-normal.pcap
+category: dns
+format: pcap
+description: DNS query for example.com A with NOERROR response containing one A record
+sha256: 17adb257a7955e96183a31d9770110281939354690145fb55e2c30f9d6014b95
+size_bytes: 214
+expected:
+  packet_count: 2
+  protocols:
+    - Ethernet
+    - IPv4
+    - UDP
+    - DNS
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: dns-nxdomain-001
+file: dns-nxdomain.pcap
+category: dns
+format: pcap
+description: DNS query for example.com A with NXDOMAIN rcode 3 response
+sha256: f09b65892f6df3559ef75d52617c2f0b31e1a48c2a5e7a81ec055a4f221ed207
+size_bytes: 198
+expected:
+  packet_count: 2
+  protocols:
+    - Ethernet
+    - IPv4
+    - UDP
+    - DNS
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: dns-timeout-001
+file: dns-timeout.pcap
+category: dns
+format: pcap
+description: DNS query for example.com A with no response (timeout scenario)
+sha256: 5f5926b88070222bf47fcc5e2670a1a5b65ed238689ba7514b56c13ac7516467
+size_bytes: 111
+expected:
+  packet_count: 1
+  protocols:
+    - Ethernet
+    - IPv4
+    - UDP
+    - DNS
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: tls-handshake-001
+file: tls-handshake-exchange.pcap
+category: tls
+format: pcap
+description: TCP 3-way then TLS ClientHello with SNI and ServerHello
+sha256: 1625fa7cc37ef592dcb866d3a48268cf6128a3dcc746770d16e3496a7f544745
+size_bytes: 495
+expected:
+  packet_count: 5
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+    - TLS
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: tls-alert-001
+file: tls-alert.pcap
+category: tls
+format: pcap
+description: TCP 3-way plus ClientHello then fatal TLS Alert handshake_failure 40
+sha256: ec5d164ee4a67c07cfcf1c21ede85ebedfa1a670f3761bcc52a802803360c536
+size_bytes: 453
+expected:
+  packet_count: 5
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+    - TLS
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: tls-incomplete-001
+file: tls-incomplete.pcap
+category: tls
+format: pcap
+description: TCP 3-way plus ClientHello only server never responds
+sha256: 2826be3eef987f9b141bc5b75af5cf1b8edfb396bfd28ff97a2e9a3b5682b6ea
+size_bytes: 376
+expected:
+  packet_count: 4
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+    - TLS
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: tls13-encrypted-001
+file: encrypted-tls13.pcap
+category: tls
+format: pcap
+description: TCP 3-way plus ClientHello plus ServerHello TLS1.3 plus encrypted AppData
+sha256: 2edf5e8de08ad9a84e1d9b38a5120ed50478a0dff259a34e9ae42bbc6769a61d
+size_bytes: 602
+expected:
+  packet_count: 6
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+    - TLS
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: http-normal-001
+file: http-normal.pcap
+category: http
+format: pcap
+description: TCP 3-way on port 80 plus GET request and 200 OK response
+sha256: d841f279083dc4182ba51acf7bd0e63e293496e09530c085a9300f6817b01c80
+size_bytes: 451
+expected:
+  packet_count: 5
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+    - HTTP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: http-error-001
+file: http-error.pcap
+category: http
+format: pcap
+description: TCP 3-way plus GET request and 500 Internal Server Error response
+sha256: 5f4b6a7ff16332ea70e16277c012ba1d1b28f9d4f0ebdcc109a67697bf48008d
+size_bytes: 481
+expected:
+  packet_count: 5
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+    - HTTP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: http-slow-response-001
+file: http-slow-response.pcap
+category: http
+format: pcap
+description: TCP 3-way plus GET request with response arriving 500 ms later
+sha256: 5cb5d6348f884ab346fb7328381ca215f1f7d8d81adc7bf31ada2c007b786506
+size_bytes: 457
+expected:
+  packet_count: 5
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+    - HTTP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: http-keepalive-001
+file: http-keepalive.pcap
+category: http
+format: pcap
+description: Single TCP flow carrying two request/response pairs over keep-alive
+sha256: 19430f920a20d5055e62ba4f08ea36bd840c72903b58d1b183d992470306d18f
+size_bytes: 668
+expected:
+  packet_count: 7
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+    - HTTP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)

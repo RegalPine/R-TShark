@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-037",
+  "file_name": "tls-alert.pcap",
+  "category": "tls",
+  "format": "PCAP",
+  "description": "TCP three-way plus ClientHello then fatal TLS Alert handshake_failure 40",
+  "source": "synthesized by tests/fixtures/synth.rs, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "TCP", "TLS"],
+  "expected_packets": 5,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "sha256": "ec5d164ee4a67c07cfcf1c21ede85ebedfa1a670f3761bcc52a802803360c536",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "PCAP-PLAN-001 A2.8 tls-alert fixture. Alert level 2 fatal, description 40 handshake_failure."
+}

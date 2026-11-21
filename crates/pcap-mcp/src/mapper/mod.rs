@@ -5,11 +5,11 @@
 //! a timestamp is rendered as UTC, a refusal is classified by error variant and
 //! never by its message text, and coverage travels with the numbers it qualifies.
 use crate::dto::{
-    CaptureInfoData, CaptureQualityRow, CategoryRow, ComponentRow, Coverage, Definitions, FlowData,
-    FlowRow, PacketDetailData, PacketPageData, PacketRow, Pagination, ProtocolFieldRow,
-    ProtocolLayerRow, ScopeRow, SessionBreakdownRow, SessionData, SessionRow, StatisticsData,
-    TaskAcceptedData, TaskProgressRow, TaskResultData, TaskStatusData, TimeWindowRow, Totals,
-    UdpSummaryRow,
+    CaptureInfoData, CaptureQualityRow, CategoryRow, ComponentRow, Coverage, Definitions,
+    DnsExchangeRow, FlowData, FlowRow, HttpExchangeRow, PacketDetailData, PacketPageData,
+    PacketRow, Pagination, ProtocolFieldRow, ProtocolLayerRow, ScopeRow, SessionBreakdownRow,
+    SessionData, SessionRow, StatisticsData, TaskAcceptedData, TaskProgressRow, TaskResultData,
+    TaskStatusData, TimeWindowRow, TlsExchangeRow, Totals, UdpSummaryRow,
 };
 use pcap_application::{
     CaptureFacts, FlowAnalysis, PacketPage, SessionAnalysis, TaskReport, TaskResult,
@@ -378,6 +378,19 @@ pub fn sessions(analysis: &SessionAnalysis, endpoint: Option<&str>) -> SessionDa
         }
         None => (None, Vec::new()),
     };
+    let (dns_exchanges, tls_exchanges, http_exchanges) = match analysis.exchanges.as_ref() {
+        Some(ex) => {
+            let dns = ex.dns.iter().map(dns_exchange_row).collect::<Vec<_>>();
+            let tls = ex.tls.iter().map(tls_exchange_row).collect::<Vec<_>>();
+            let http = ex.http.iter().map(http_exchange_row).collect::<Vec<_>>();
+            (
+                if dns.is_empty() { None } else { Some(dns) },
+                if tls.is_empty() { None } else { Some(tls) },
+                if http.is_empty() { None } else { Some(http) },
+            )
+        }
+        None => (None, None, None),
+    };
     SessionData {
         scope: scope(&analysis.result, endpoint),
         sessions: analysis.sessions.iter().map(session_row).collect(),
@@ -391,6 +404,38 @@ pub fn sessions(analysis: &SessionAnalysis, endpoint: Option<&str>) -> SessionDa
         termination_reason: reason(analysis.result.termination_reason),
         udp,
         observation_limits,
+        dns_exchanges,
+        tls_exchanges,
+        http_exchanges,
+    }
+}
+
+fn dns_exchange_row(ex: &pcap_domain::DnsExchange) -> DnsExchangeRow {
+    DnsExchangeRow {
+        transaction_id: ex.correlation_key.transaction_id,
+        query_name: ex.correlation_key.query_name.clone(),
+        response_code: ex.response_code,
+        rtt_ms: ex.rtt_micros.map(|us| us / 1000),
+        state: ex.state.to_string(),
+    }
+}
+
+fn tls_exchange_row(ex: &pcap_domain::TlsExchange) -> TlsExchangeRow {
+    TlsExchangeRow {
+        server_name: ex.server_name.clone(),
+        state: ex.state.to_string(),
+        completion_confidence: ex.completion_confidence.to_string(),
+        rtt_ms: ex.rtt_micros.map(|us| us / 1000),
+    }
+}
+
+fn http_exchange_row(ex: &pcap_domain::HttpExchange) -> HttpExchangeRow {
+    HttpExchangeRow {
+        method: ex.method.clone(),
+        uri: ex.request_uri.clone(),
+        status_code: ex.status_code,
+        duration_ms: ex.duration_micros.map(|us| us / 1000),
+        state: ex.state.to_string(),
     }
 }
 

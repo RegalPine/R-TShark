@@ -5,6 +5,7 @@
 //! Nothing here stores packet bytes. Reading the content of a cited frame is an
 //! on-demand operation of the evidence repository (PCAP-SD-011 §10.3).
 use crate::exchange::model::ExchangeId;
+use crate::packet::observation::PacketTimestamp;
 use crate::DomainError;
 use std::fmt;
 
@@ -286,6 +287,52 @@ impl EvidenceQuality {
 }
 
 impl fmt::Display for EvidenceQuality {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// SD-004 §11.1 exchange-level evidence reference.
+/// The A3 rule engine will consume this to link findings to exchanges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExchangeEvidence {
+    pub exchange_id: ExchangeId,
+    pub packet_references: Vec<u64>,
+    pub evidence_type: ProtocolEvidenceType,
+    pub timestamp: Option<PacketTimestamp>,
+}
+
+/// What protocol event an exchange evidence entry captures (SD-004 §11.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProtocolEvidenceType {
+    QueryObserved,
+    DnsResponseObserved,
+    ClientHelloObserved,
+    ServerHelloObserved,
+    TlsAlertObserved,
+    HttpRequestObserved,
+    HttpResponseObserved,
+    ProtocolTimeoutObserved,
+    IncompleteCaptureObserved,
+}
+
+impl ProtocolEvidenceType {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::QueryObserved => "query_observed",
+            Self::DnsResponseObserved => "dns_response_observed",
+            Self::ClientHelloObserved => "client_hello_observed",
+            Self::ServerHelloObserved => "server_hello_observed",
+            Self::TlsAlertObserved => "tls_alert_observed",
+            Self::HttpRequestObserved => "http_request_observed",
+            Self::HttpResponseObserved => "http_response_observed",
+            Self::ProtocolTimeoutObserved => "protocol_timeout_observed",
+            Self::IncompleteCaptureObserved => "incomplete_capture_observed",
+        }
+    }
+}
+
+impl fmt::Display for ProtocolEvidenceType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }

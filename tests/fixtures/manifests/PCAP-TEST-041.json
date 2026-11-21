@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-041",
+  "file_name": "http-error.pcap",
+  "category": "http",
+  "format": "PCAP",
+  "description": "TCP three-way plus GET /api/fail request and 500 Internal Server Error",
+  "source": "synthesized by tests/fixtures/synth.rs, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "TCP", "HTTP"],
+  "expected_packets": 5,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "sha256": "5f4b6a7ff16332ea70e16277c012ba1d1b28f9d4f0ebdcc109a67697bf48008d",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "PCAP-PLAN-001 A2.8 http-error fixture. Status code 500, error body."
+}

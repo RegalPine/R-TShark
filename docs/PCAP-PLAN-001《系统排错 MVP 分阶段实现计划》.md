@@ -57,6 +57,7 @@ Rust 源码约 16.9k 行，9 crate 全部就位，对应 SD-014 §23 的 **P0~P4
 | **观察层标准化（A1.1~A1.4 已补）** | `pcap-domain::packet/observation`（`PacketObservation`/四层观察/`PacketQuality`/validator）、`pcap-domain::capture/quality`（`CaptureQualityAssessor`/`CaptureQualityAssessment`）、`pcap-adapter-filesystem::content_hash`（流式 SHA-256）、`pcap-ports::observation`（`ObservationEvent`/`PacketObservationAnalyzer`/`collect_observations`）、`pcap-adapter-tshark::{mapping,capability,command}`（字段表 +14、`FieldCapabilities`、`observation_from_fields` 四态区分、`observe_stream`）| 已有观察层端口与适配器实现；单包异常走隔离事件不中断流；缺失字段一律 `Option`，不伪造默认值 |
 | **TCP 传输行为（A1.5~A1.10 已补）** | `pcap-domain::transport/{sequence,state,facts,acknowledgment,window,rtt}`（模 \(2^{32}\) 回绕、`ConnectionPhase`/`ConnectOutcome`、`TransportFlowState` reducer + `TcpBehaviourFact`/`TransportFlowSummary`、DupACK/ZeroWindow/WindowFull、Karn RTT）、`pcap-domain::flow::BidirectionalFlow` 扩展（协议分布/`TcpFlagStatistics`/`PacketRange`/`StatisticsBasis`）、`pcap-domain::session::model` `UdpPseudoSession`/`UdpSessionTable`/`UdpWindowDecision`、`pcap-infrastructure::flow_registry`（有界分片注册表 + 完成度淘汰）、`pcap-application::execution::transport::analyse_transport`（管线，接 `observe_stream` 折成 `TransportAnalysisOutcome`） | 已有确定性行为事实层与 UDP 伪会话；引擎 `tcp.analysis.*` 字段仅作旁证，主判定由自算序列空间得出；相同输入产生相同事实（域测已覆盖回绕/中途开始/乱序间隙/淘汰有界性） |
 | **MCP 输出兼容扩展（A1.11 已补）** | `pcap-adapter-filesystem::AnalysisEngine` 超 trait 加入 `PacketObservationAnalyzer`、`pcap-application::services::{flow,session,statistics}` 加 `with_observation()` builder 与 `transport: Option<TransportAnalysisOutcome>`、`pcap-mcp::dto` 加 `RttRow`/`FlowBehaviourRow`/`CaptureQualityRow`/`UdpSummaryRow` + `observation_limits` 数组、`pcap-mcp::mapper::{flows,sessions,statistics,flow_row}` 兼容扩展渲染、`pcap-mcp-server::composition::observe_port`（三服务共享同一授权边界的观察端口） | 既有字段逐字段保持（`Option + skip_serializing_if`），`stdio`/`security` 基线测试未改动断言即通过；per-flow `FlowRow.behaviour` 暂为 `None`，作为 A3/A4 的 follow-up |
+| **协议交互 Exchange（A2.1~A2.8 已补）** | `pcap-domain::exchange/{dns,tls,http}`（`DnsTransactionTable` 多因子关联、`TlsHandshakeTable` 握手状态机、`HttpConversationTable` FIFO 请求响应队列）、`pcap-domain::packet::observation` 扩展 `DnsFields`/`TlsFields`/`HttpFields`、`pcap-adapter-tshark::{command,mapping}` 字段表 +5、`pcap-application::execution::exchange::analyse_exchanges`（管线 + `ExchangeConfig`/`ExchangeAnalysisOutcome`/`ExchangeIssue`）、`pcap-mcp::dto` 加 `DnsExchangeRow`/`TlsExchangeRow`/`HttpExchangeRow`、`SessionService::with_exchanges()` | DNS/TLS/HTTP 请求响应配对与耗时可复现；未配对显式 Incomplete；TLS 加密可见性限制建模不做未可见断言；9 工具基线无破坏性变更 |
 
 ### 2.2 关键缺口（对照 REQ-001 矩阵）
 
@@ -67,7 +68,7 @@ Rust 源码约 16.9k 行，9 crate 全部就位，对应 SD-014 §23 的 **P0~P4
 | SRC | SRC-007 截断包检测、SRC-010 捕获完整性评估、SRC-011 丢包统计 | 未实现/未满足 | A1 |
 | PRO | PRO-008/009/010 DNS、TLS、HTTP 字段提取（现仅 `_ws.col.Info` 与 frame.protocols） | 未实现 | A1 |
 | TCP | TCP-003~TCP-018：序列空间、重传、DupACK、乱序、零窗、WindowFull、RST、建连耗时、RTT、吞吐、半开、失败分类 | 仅 TCP-001/002 部分满足 | A1 |
-| DNS/TLS/APP | DNS-001~009、TLS-001~010、APP-001~011 请求响应关联与耗时 | 全部未实现 | A2 |
+| DNS/TLS/APP | DNS-001~009、TLS-001~010、APP-001~011 请求响应关联与耗时 | A2 交付，M2 达成 | A2 |
 | PERF | PERF-001~010 重传率、RTT 分布、时延分布、吞吐下降区间 | 仅总体字节/包数统计 | A1+A3 |
 | RCA | RCA-001~014 异常归集、多协议关联、假设生成与验证、置信度、排除证据、影响范围、建议 | 全部未实现 | A4 |
 | EVD | EVD-004~EVD-009 证据关联、可追溯、时间线、排错报告 | 仅 EVD-001~003/010 部分满足 | A3+A4 |
@@ -195,6 +196,7 @@ flowchart LR
 
 **交付物**：Exchange 重建引擎 + 11 类协议交互样本。
 **出口准则**：M2 判据达成；未配对请求/响应一律显式标注而非丢弃；TLS 场景不对加密内容做未可见断言。
+**状态**：已完成（三批次 A2.1+A2.6/A2.2~A2.5/A2.7~A2.8 分批交付）；**M2 出口已复验**：`tests/integration/exchange_expected.rs` 11 个合成 observation 测试 + 11 个 tshark-conditional 端到端测试同构，`PCAP-TEST-033~043` manifest 入库，`synth.rs` 生成 22 样本。`session_analyze` stdio 基线 11 测 + `security` 基线 17 测未修改断言通过，`transport_expected` 14 测全绿。实测 vs 计划：参考 35d，实际约 19–23d。
 
 ---
 
@@ -452,6 +454,8 @@ ITE-AC-001~004 → A1；005 → A2；006 → A3；007~009 → A4；010~011 → A
 | DR-009 | A1.11 | 观察端口以 `Option<Arc<dyn PacketObservationAnalyzer>>` + `with_observation()` builder 接入 `FlowService`/`SessionService`/`StatisticsService`，不拆新建 `AnalysisEngine` 新 trait；`PacketService` 不接入（列报工具不报告行为事实） | P-02 兼容扩展：`FlowService::new(port)` 无 observation 时行为逐字节不变（新字段均 `Option + skip_serializing_if`），现有 stdio/security 基线测试不断言不失败；`AnalysisEngine` 已从 3 trait 扩展为 4 trait（`PacketObservationAnalyzer + PacketAnalyzer + PacketDetailAnalyzer + CaptureInfoPort`），`AuthorizedAnalyzer<E>` 自动实现新 trait，既有授权边界不变 |
 | DR-010 | A1.11 | Transport 分析采取 record scan 之后串接 `observation_stream` 的 sequential 方案，不 `tokio::join!` 并发双 stream | 引擎双进程成本换实现简单：`analyse_transport` 需 `BoxStream<'a, ...>` 且借用 analyzer，与 record scan 并发在 borrow checker 下需引入 `Arc::clone + move` 或 `futures::join` 手写，代价不抵 sequential 多一次 tshark 启动的 ~50ms；A5 预算准入落地后重新评估 |
 | DR-011 | A1.11 | per-flow `FlowRow.behaviour` 仍为 `None`，仅提供聚合级 `observation_limits: Vec<String>`、`StatisticsData.capture_quality`、`SessionData.udp`；per-flow 行为字段作为 A3/A4 follow-up | FlowRegistry 的 `Vec<FlowReport>` 需按 `FlowKey::canonical()` 匹配到 `Vec<BidirectionalFlow>`，本批次 mapper 中引入 `HashMap<String, &TransportFlowSummary>` 因 lifetime 与借用与现有 `flows()` 签名相冲；先交接 aggregate 层保证不破坏，per-flow enrichment 归 A3（异常归因需逐流） |
+| DR-012 | A2.4 | HTTP 消息边界依赖 TShark 的 `http.request.method` / `http.response.code` 字段判定（TShark 内部完成跨包 HTTP 解析），PEE 不做 byte-level reassembly | SD-004 §3.3 “不重新实现协议解码器”；自行 reassembly 会引入 TCP 序列空间不确定的复杂度且与引擎能力探测设计相冲；P0 MVP 范围内 TShark 的 HTTP dissector 已覆盖 HTTP/1.x Keep-Alive 和 pipelining |
+| DR-013 | A2.2/A2.5 | Exchange 关联键使用 A1 已有的 FlowKey 五元组（src_ip/dst_ip/sport/dport），不新增 `tcp.stream` 列 | SD-004 §9.2 “关联应基于已有稳定标识而非引入新列”；`tcp.stream` 仅在 TCP 上分配且版本差异大，不覆盖 UDP DNS 场景；五元组加各协议特定字段（dns.id/tls 方向/http FIFO）已足够确定性配对 |
 
 ---
 

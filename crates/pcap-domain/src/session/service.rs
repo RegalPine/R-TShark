@@ -127,6 +127,9 @@ pub fn application_names(observation: &PacketObservation) -> Vec<&str> {
         .iter()
         .map(|application| match application {
             ApplicationObservation::Other { protocol_name } => protocol_name.as_str(),
+            ApplicationObservation::Dns(_) => "dns",
+            ApplicationObservation::Tls(_) => "tls",
+            ApplicationObservation::Http(_) => "http",
         })
         .collect()
 }

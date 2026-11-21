@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-035",
+  "file_name": "dns-timeout.pcap",
+  "category": "dns",
+  "format": "PCAP",
+  "description": "DNS query example.com A with no response observed in the capture",
+  "source": "synthesized by tests/fixtures/synth.rs, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "UDP", "DNS"],
+  "expected_packets": 1,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "sha256": "5f5926b88070222bf47fcc5e2670a1a5b65ed238689ba7514b56c13ac7516467",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "PCAP-PLAN-001 A2.8 dns-timeout fixture. Only the query is present, EOF marks exchange Incomplete."
+}

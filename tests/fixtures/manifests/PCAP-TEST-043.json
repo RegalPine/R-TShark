@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-043",
+  "file_name": "http-keepalive.pcap",
+  "category": "http",
+  "format": "PCAP",
+  "description": "Single TCP flow carrying two HTTP request/response pairs over keep-alive",
+  "source": "synthesized by tests/fixtures/synth.rs, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "TCP", "HTTP"],
+  "expected_packets": 7,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "sha256": "19430f920a20d5055e62ba4f08ea36bd840c72903b58d1b183d992470306d18f",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "PCAP-PLAN-001 A2.8 http-keepalive fixture. Two exchanges on one connection, FIFO pairing."
+}

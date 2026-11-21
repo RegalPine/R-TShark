@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-033",
+  "file_name": "dns-normal.pcap",
+  "category": "dns",
+  "format": "PCAP",
+  "description": "DNS query example.com A with NOERROR response containing one A record",
+  "source": "synthesized by tests/fixtures/synth.rs, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "UDP", "DNS"],
+  "expected_packets": 2,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "sha256": "17adb257a7955e96183a31d9770110281939354690145fb55e2c30f9d6014b95",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "PCAP-PLAN-001 A2.8 dns-normal fixture. Transaction id 0x1234, rcode 0, one A record."
+}

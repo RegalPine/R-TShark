@@ -15,9 +15,9 @@
 use crate::command::{FieldRole, FieldSpec};
 use crate::decode::fields;
 use pcap_domain::{
-    ApplicationObservation, FrameObservation, LinkObservation, NetworkObservation,
-    ObservationIssues, PacketObservation, PacketQuality, PacketTimestamp, TcpObservation,
-    TransportObservation, UdpObservation, BASE_PROTOCOLS,
+    ApplicationObservation, DnsFields, FrameObservation, HttpFields, LinkObservation,
+    NetworkObservation, ObservationIssues, PacketObservation, PacketQuality, PacketTimestamp,
+    TcpObservation, TlsFields, TransportObservation, UdpObservation, BASE_PROTOCOLS,
 };
 use pcap_ports::{IssueKind, ObservationEvent, PacketIssue};
 use std::net::IpAddr;
@@ -532,40 +532,130 @@ fn protocols_of(row: &FieldRow<'_>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Which application protocol the engine dissected, from the protocol stack and
-/// from any application column that carries a value (§8.7). Structured per
-/// protocol observations belong to phase A2.
+/// Which application protocol the engine dissected, producing structured
+/// observations when DNS/TLS/HTTP fields are present (§8.7, SD-004 §2).
+/// Falls back to protocol-name-only for unrecognized stacks.
 fn application_of(row: &FieldRow<'_>, raw_protocols: &[String]) -> Vec<ApplicationObservation> {
-    if let Some(name) = raw_protocols
-        .iter()
-        .rev()
-        .map(String::as_str)
-        .find(|name| !BASE_PROTOCOLS.contains(name))
-    {
-        return vec![ApplicationObservation::Other {
-            protocol_name: name.to_owned(),
-        }];
+    let mut result = Vec::new();
+    if let Some(dns) = dns_fields_of(row) {
+        result.push(ApplicationObservation::Dns(dns));
     }
-    // Without a protocol stack, the application columns still name the protocol.
-    let named = [
-        (
-            "dns",
-            row.cell("dns.id").text().is_some() || row.cell("dns.qry.name").text().is_some(),
-        ),
-        ("tls", row.cell("tls.handshake.type").text().is_some()),
-        (
-            "http",
-            row.cell("http.request.method").text().is_some()
-                || row.cell("http.response.code").text().is_some(),
-        ),
-    ];
-    named
-        .into_iter()
-        .filter(|(_, present)| *present)
-        .map(|(name, _)| ApplicationObservation::Other {
-            protocol_name: name.to_owned(),
-        })
-        .collect()
+    if let Some(tls) = tls_fields_of(row) {
+        result.push(ApplicationObservation::Tls(tls));
+    }
+    if let Some(http) = http_fields_of(row) {
+        result.push(ApplicationObservation::Http(http));
+    }
+    if result.is_empty() {
+        if let Some(name) = raw_protocols
+            .iter()
+            .rev()
+            .map(String::as_str)
+            .find(|name| !BASE_PROTOCOLS.contains(name))
+        {
+            result.push(ApplicationObservation::Other {
+                protocol_name: name.to_owned(),
+            });
+        } else {
+            // Without a protocol stack, the application columns still name the protocol.
+            let named = [
+                (
+                    "dns",
+                    row.cell("dns.id").text().is_some()
+                        || row.cell("dns.qry.name").text().is_some(),
+                ),
+                ("tls", row.cell("tls.handshake.type").text().is_some()),
+                (
+                    "http",
+                    row.cell("http.request.method").text().is_some()
+                        || row.cell("http.response.code").text().is_some(),
+                ),
+            ];
+            result.extend(
+                named
+                    .into_iter()
+                    .filter(|(_, present)| *present)
+                    .map(|(name, _)| ApplicationObservation::Other {
+                        protocol_name: name.to_owned(),
+                    }),
+            );
+        }
+    }
+    result
+}
+
+/// Parse DNS fields from the row. Returns None if dns.id is absent.
+fn dns_fields_of(row: &FieldRow<'_>) -> Option<DnsFields> {
+    let id_raw = row.cell("dns.id").text()?;
+    let transaction_id = fields::parse_number(id_raw).and_then(|v| u16::try_from(v).ok())?;
+    let flags_raw = row.cell("dns.flags").text();
+    let (is_response, response_code) = match flags_raw {
+        Some(raw) => {
+            let flags = fields::parse_number(raw)? as u16;
+            (
+                (flags & 0x8000) != 0,
+                if (flags & 0x8000) != 0 {
+                    Some((flags & 0xF) as u8)
+                } else {
+                    None
+                },
+            )
+        }
+        None => (false, None),
+    };
+    let query_name = row.cell("dns.qry.name").text().map(str::to_owned);
+    let query_type = row
+        .cell("dns.qry.type")
+        .text()
+        .and_then(fields::parse_number)
+        .and_then(|v| u16::try_from(v).ok());
+    Some(DnsFields {
+        transaction_id,
+        is_response,
+        query_name,
+        query_type,
+        response_code,
+    })
+}
+
+/// Parse TLS fields from the row. Returns None if tls.handshake.type is absent.
+fn tls_fields_of(row: &FieldRow<'_>) -> Option<TlsFields> {
+    let hs_raw = row.cell("tls.handshake.type").text()?;
+    let handshake_type = fields::parse_number(hs_raw).and_then(|v| u8::try_from(v).ok())?;
+    let content_type = row
+        .cell("tls.record.content_type")
+        .text()
+        .and_then(fields::parse_number)
+        .and_then(|v| u8::try_from(v).ok());
+    let server_name = row
+        .cell("tls.handshake.extensions_server_name")
+        .text()
+        .map(str::to_owned);
+    Some(TlsFields {
+        content_type,
+        handshake_type: Some(handshake_type),
+        server_name,
+    })
+}
+
+/// Parse HTTP fields from the row. Returns None if neither method nor status present.
+fn http_fields_of(row: &FieldRow<'_>) -> Option<HttpFields> {
+    let request_method = row.cell("http.request.method").text().map(str::to_owned);
+    let status_code_raw = row.cell("http.response.code").text();
+    let status_code = status_code_raw
+        .and_then(fields::parse_number)
+        .and_then(|v| u16::try_from(v).ok());
+    if request_method.is_none() && status_code.is_none() {
+        return None;
+    }
+    let request_uri = row.cell("http.request.uri").text().map(str::to_owned);
+    let host = row.cell("http.host").text().map(str::to_owned);
+    Some(HttpFields {
+        request_method,
+        request_uri,
+        status_code,
+        host,
+    })
 }
 
 #[cfg(test)]
@@ -843,13 +933,14 @@ mod tests {
             ("frame.protocols", "eth:ip:tcp:http"),
             ("tcp.len", "300"),
         ]));
+        // No http.request.method or http.response.code present → fallback to Other.
         assert_eq!(
             http.application,
             vec![ApplicationObservation::Other {
                 protocol_name: "http".into()
             }]
         );
-        // Without a protocol stack the application columns still name it.
+        // DNS structured observation: dns.id present → Dns(DnsFields).
         let dns = packet(&[
             ("frame.number", "9"),
             ("frame.time_epoch", "1700000000.000000"),
@@ -863,11 +954,40 @@ mod tests {
         ]);
         assert_eq!(
             dns.application,
-            vec![ApplicationObservation::Other {
-                protocol_name: "dns".into()
-            }]
+            vec![ApplicationObservation::Dns(DnsFields {
+                transaction_id: 0x1a2b,
+                is_response: false,
+                query_name: None,
+                query_type: None,
+                response_code: None,
+            })]
         );
         assert!(dns.raw_protocols.is_empty());
+        // DNS response with flags: is_response=true, rcode=0.
+        let dns_resp = packet(&[
+            ("frame.number", "10"),
+            ("frame.time_epoch", "1700000000.050000"),
+            ("frame.len", "100"),
+            ("frame.cap_len", "100"),
+            ("ip.src", "10.0.0.53"),
+            ("ip.dst", "10.0.0.1"),
+            ("udp.srcport", "53"),
+            ("udp.dstport", "51111"),
+            ("dns.id", "0x1a2b"),
+            ("dns.flags", "0x8180"),
+            ("dns.qry.name", "example.com"),
+            ("dns.qry.type", "1"),
+        ]);
+        assert_eq!(
+            dns_resp.application,
+            vec![ApplicationObservation::Dns(DnsFields {
+                transaction_id: 0x1a2b,
+                is_response: true,
+                query_name: Some("example.com".into()),
+                query_type: Some(1),
+                response_code: Some(0),
+            })]
+        );
     }
 
     #[test]

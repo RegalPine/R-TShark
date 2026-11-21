@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-034",
+  "file_name": "dns-nxdomain.pcap",
+  "category": "dns",
+  "format": "PCAP",
+  "description": "DNS query example.com A with NXDOMAIN rcode 3 response",
+  "source": "synthesized by tests/fixtures/synth.rs, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "UDP", "DNS"],
+  "expected_packets": 2,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "sha256": "f09b65892f6df3559ef75d52617c2f0b31e1a48c2a5e7a81ec055a4f221ed207",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "PCAP-PLAN-001 A2.8 dns-nxdomain fixture. Transaction id 0x1234, rcode 3, no answer records."
+}

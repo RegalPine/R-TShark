@@ -45,9 +45,19 @@ pub use capture::quality::{
 pub use diagnosis::confidence::{ConfidenceLevel, ValidationStatus};
 pub use error::DomainError;
 pub use evidence::reference::{
-    EvidenceId, EvidenceQuality, EvidenceRef, EvidenceSourceRef, EvidenceType,
+    EvidenceId, EvidenceQuality, EvidenceRef, EvidenceSourceRef, EvidenceType, ExchangeEvidence,
+    ProtocolEvidenceType,
+};
+pub use exchange::dns::{
+    DnsCorrelationKey, DnsExchange, DnsRetryClassification, DnsTransactionTable,
+};
+pub use exchange::http::{
+    Http2Placeholder, HttpConversationTable, HttpExchange, HttpExchangeFailureType,
 };
 pub use exchange::model::{ExchangeId, ExchangeQuality, ExchangeState};
+pub use exchange::tls::{
+    TlsCompletionConfidence, TlsExchange, TlsHandshakeState, TlsHandshakeTable, TlsVisibilityLevel,
+};
 pub use flow::model::{
     BidirectionalFlow, ByteMeasure, DirectionalComponent, FlowDirection, FlowKey,
     FlowLifecycleState, FlowObservation, FlowStatistics, FlowTerminationReason, PacketRange,
@@ -62,9 +72,9 @@ pub use packet::model::{
     Endpoint, EndpointKind, PacketDetail, PacketNumber, PacketRecord, ProtocolField, ProtocolLayer,
 };
 pub use packet::observation::{
-    ApplicationObservation, FrameObservation, LinkObservation, NetworkObservation,
-    ObservationIssues, PacketObservation, PacketQuality, PacketTimestamp, TcpObservation,
-    TransportObservation, UdpObservation, BASE_PROTOCOLS,
+    ApplicationObservation, DnsFields, FrameObservation, HttpFields, LinkObservation,
+    NetworkObservation, ObservationIssues, PacketObservation, PacketQuality, PacketTimestamp,
+    TcpObservation, TlsFields, TransportObservation, UdpObservation, BASE_PROTOCOLS,
 };
 pub use report::model::ReportSection;
 pub use result::model::{AnalysisResult, AnalysisScope};

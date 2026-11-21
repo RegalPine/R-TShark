@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-042",
+  "file_name": "http-slow-response.pcap",
+  "category": "http",
+  "format": "PCAP",
+  "description": "TCP three-way plus GET /slow request with 200 response 500 ms later",
+  "source": "synthesized by tests/fixtures/synth.rs, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "TCP", "HTTP"],
+  "expected_packets": 5,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "sha256": "5cb5d6348f884ab346fb7328381ca215f1f7d8d81adc7bf31ada2c007b786506",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "PCAP-PLAN-001 A2.8 http-slow-response fixture. 500 ms gap between request and response."
+}

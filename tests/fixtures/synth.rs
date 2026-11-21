@@ -478,6 +478,693 @@ pub fn one_way() -> Vec<u8> {
     bytes
 }
 
+/// DNS/TLS/HTTP exchange fixture ports.
+pub const DNS_CLIENT_PORT: u16 = 51_111;
+pub const DNS_SERVER_PORT: u16 = 53;
+pub const HTTP_SERVER_PORT: u16 = 80;
+
+/// One RFC 793 UDP datagram with a checksum over its pseudo-header.
+fn udp(
+    source_port: u16,
+    destination_port: u16,
+    payload: &[u8],
+    source: [u8; 4],
+    destination: [u8; 4],
+) -> Vec<u8> {
+    let length = 8 + payload.len();
+    let mut datagram = Vec::with_capacity(length);
+    datagram.extend_from_slice(&source_port.to_be_bytes());
+    datagram.extend_from_slice(&destination_port.to_be_bytes());
+    datagram.extend_from_slice(&(length as u16).to_be_bytes());
+    datagram.extend_from_slice(&0u16.to_be_bytes()); // checksum placeholder
+    datagram.extend_from_slice(payload);
+    let mut pseudo = Vec::with_capacity(12 + datagram.len());
+    pseudo.extend_from_slice(&source);
+    pseudo.extend_from_slice(&destination);
+    pseudo.push(0);
+    pseudo.push(17); // protocol: UDP
+    pseudo.extend_from_slice(&(datagram.len() as u16).to_be_bytes());
+    pseudo.extend_from_slice(&datagram);
+    let sum = inet_checksum(&pseudo);
+    // A computed zero is transmitted as 0xFFFF per RFC 768.
+    let checksum = if sum == 0 { 0xffff } else { sum };
+    datagram[6] = (checksum >> 8) as u8;
+    datagram[7] = checksum as u8;
+    datagram
+}
+
+/// One IPv4 packet with protocol 17 (UDP) instead of 6 (TCP).
+fn ipv4_udp(source: [u8; 4], destination: [u8; 4], payload_len: usize) -> Vec<u8> {
+    let total = 20 + payload_len;
+    let mut header = vec![
+        0x45,
+        0x00,
+        (total >> 8) as u8,
+        total as u8,
+        0x00,
+        0x01,
+        0x40,
+        0x00,
+        64,
+        17, // next protocol: UDP
+        0x00,
+        0x00,
+    ];
+    header.extend_from_slice(&source);
+    header.extend_from_slice(&destination);
+    let sum = inet_checksum(&header);
+    header[10] = (sum >> 8) as u8;
+    header[11] = sum as u8;
+    header
+}
+
+/// One DNS query record for example.com type A.
+fn dns_query(id: u16) -> Vec<u8> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(&id.to_be_bytes());
+    msg.extend_from_slice(&0x0100u16.to_be_bytes()); // flags: standard query, RD
+    msg.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+    msg.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
+    msg.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
+    msg.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+                                                // Question: 7 example 3 com 0, type A class IN
+    msg.push(7);
+    msg.extend_from_slice(b"example");
+    msg.push(3);
+    msg.extend_from_slice(b"com");
+    msg.push(0);
+    msg.extend_from_slice(&1u16.to_be_bytes()); // type A
+    msg.extend_from_slice(&1u16.to_be_bytes()); // class IN
+    msg
+}
+
+/// One DNS response record (flags + rcode) for example.com type A.
+fn dns_response(id: u16, rcode: u8) -> Vec<u8> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(&id.to_be_bytes());
+    let flags: u16 = 0x8180 | u16::from(rcode & 0x0f); // response, RD, RA, rcode
+    msg.extend_from_slice(&flags.to_be_bytes());
+    msg.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+                                                // NXDOMAIN has no answer, NOERROR has one A record
+    let ancount = if rcode == 0 { 1u16 } else { 0 };
+    msg.extend_from_slice(&ancount.to_be_bytes());
+    msg.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
+    msg.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+                                                // Question section echoed
+    msg.push(7);
+    msg.extend_from_slice(b"example");
+    msg.push(3);
+    msg.extend_from_slice(b"com");
+    msg.push(0);
+    msg.extend_from_slice(&1u16.to_be_bytes()); // type A
+    msg.extend_from_slice(&1u16.to_be_bytes()); // class IN
+    if rcode == 0 {
+        // Answer: name pointer to offset 12, type A, class IN, TTL 300, length 4
+        msg.extend_from_slice(&0xc00cu16.to_be_bytes());
+        msg.extend_from_slice(&1u16.to_be_bytes()); // type A
+        msg.extend_from_slice(&1u16.to_be_bytes()); // class IN
+        msg.extend_from_slice(&300u32.to_be_bytes()); // TTL
+        msg.extend_from_slice(&4u16.to_be_bytes()); // RDLENGTH
+        msg.extend_from_slice(&[93, 184, 216, 34]); // A record
+    }
+    msg
+}
+
+/// A pcap record for a UDP exchange (one direction).
+#[allow(clippy::too_many_arguments)]
+fn udp_packet(
+    seconds: u32,
+    micros: u32,
+    src: [u8; 4],
+    dst: [u8; 4],
+    sport: u16,
+    dport: u16,
+    payload: &[u8],
+) -> Vec<u8> {
+    let transport = udp(sport, dport, payload, src, dst);
+    let mut ip_packet = ipv4_udp(src, dst, transport.len());
+    ip_packet.extend_from_slice(&transport);
+    record(seconds, micros, &ethernet(1, 2, &ip_packet))
+}
+
+/// Minimal TLS record header: content_type(1) + version(2) + length(2).
+fn tls_record(content_type: u8, version: u16, payload: &[u8]) -> Vec<u8> {
+    let mut rec = Vec::with_capacity(5 + payload.len());
+    rec.push(content_type);
+    rec.extend_from_slice(&version.to_be_bytes());
+    rec.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    rec.extend_from_slice(payload);
+    rec
+}
+
+/// TLS ClientHello handshake message with SNI=example.com.
+fn tls_client_hello_body(tls_version: u16) -> Vec<u8> {
+    let mut body = Vec::new();
+    // handshake header: type(1) + length(3)
+    body.push(1); // ClientHello
+    let msg_content = client_hello_content(tls_version);
+    let hl = msg_content.len();
+    body.push((hl >> 16) as u8);
+    body.push((hl >> 8) as u8);
+    body.push(hl as u8);
+    body.extend_from_slice(&msg_content);
+    body
+}
+
+fn client_hello_content(tls_version: u16) -> Vec<u8> {
+    let mut content = Vec::new();
+    content.extend_from_slice(&tls_version.to_be_bytes()); // client version
+    content.extend_from_slice(&[0u8; 32]); // random
+    content.push(0); // session_id_length
+    content.extend_from_slice(&2u16.to_be_bytes()); // cipher_suites_length
+    content.extend_from_slice(&0x1301u16.to_be_bytes()); // TLS_AES_128_GCM_SHA256
+    content.push(1); // compression_methods_length
+    content.push(0); // null
+                     // extensions
+    let sni = build_sni_extension(b"example.com");
+    let ext_len = sni.len() as u16;
+    content.extend_from_slice(&ext_len.to_be_bytes());
+    content.extend_from_slice(&sni);
+    content
+}
+
+fn build_sni_extension(hostname: &[u8]) -> Vec<u8> {
+    let mut ext = Vec::new();
+    ext.extend_from_slice(&0x0000u16.to_be_bytes()); // extension type: server_name
+                                                     // server_name_list length + entry
+    let name_len = hostname.len();
+    let entry_len = 1 + 2 + name_len; // type(1) + length(2) + name
+    let ext_data_len = 2 + entry_len; // list_length(2) + entry
+    ext.extend_from_slice(&(ext_data_len as u16).to_be_bytes());
+    ext.extend_from_slice(&(entry_len as u16).to_be_bytes()); // server_name_list length
+    ext.push(0); // host_name type
+    ext.extend_from_slice(&(name_len as u16).to_be_bytes());
+    ext.extend_from_slice(hostname);
+    ext
+}
+
+/// TLS ServerHello handshake message.
+fn tls_server_hello_body(tls_version: u16) -> Vec<u8> {
+    let mut content = Vec::new();
+    content.extend_from_slice(&tls_version.to_be_bytes()); // version
+    content.extend_from_slice(&[0u8; 32]); // random
+    content.push(0); // session_id_length
+    content.extend_from_slice(&0x1301u16.to_be_bytes()); // cipher_suite
+    content.push(0); // compression_method
+    content.extend_from_slice(&0u16.to_be_bytes()); // extensions_length
+    let hl = content.len();
+    let mut body = vec![2u8]; // ServerHello
+    body.push((hl >> 16) as u8);
+    body.push((hl >> 8) as u8);
+    body.push(hl as u8);
+    body.extend_from_slice(&content);
+    body
+}
+
+/// One record for a custom TCP 5-tuple with arbitrary payload.
+#[allow(clippy::too_many_arguments)]
+fn tcp_packet(
+    seconds: u32,
+    micros: u32,
+    src: [u8; 4],
+    dst: [u8; 4],
+    sport: u16,
+    dport: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    payload: &[u8],
+) -> Vec<u8> {
+    let transport = tcp(sport, dport, seq, ack, flags, 65_535, payload, src, dst);
+    let mut ip_packet = ipv4(src, dst, transport.len());
+    ip_packet.extend_from_slice(&transport);
+    record(seconds, micros, &ethernet(1, 2, &ip_packet))
+}
+
+/// A client-to-server TCP frame using default CLIENT/SERVER addresses.
+fn client_tcp(seconds: u32, micros: u32, seq: u32, ack: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
+    tcp_packet(
+        seconds,
+        micros,
+        CLIENT,
+        SERVER,
+        CLIENT_PORT,
+        SERVER_PORT,
+        seq,
+        ack,
+        flags,
+        payload,
+    )
+}
+
+/// A server-to-client TCP frame using default addresses.
+fn server_tcp(seconds: u32, micros: u32, seq: u32, ack: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
+    tcp_packet(
+        seconds,
+        micros,
+        SERVER,
+        CLIENT,
+        SERVER_PORT,
+        CLIENT_PORT,
+        seq,
+        ack,
+        flags,
+        payload,
+    )
+}
+
+/// A client-to-server TCP frame on port 80 (HTTP).
+fn http_client(
+    seconds: u32,
+    micros: u32,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    payload: &[u8],
+) -> Vec<u8> {
+    tcp_packet(
+        seconds,
+        micros,
+        CLIENT,
+        SERVER,
+        CLIENT_PORT,
+        HTTP_SERVER_PORT,
+        seq,
+        ack,
+        flags,
+        payload,
+    )
+}
+
+/// A server-to-client TCP frame on port 80 (HTTP).
+fn http_server(
+    seconds: u32,
+    micros: u32,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    payload: &[u8],
+) -> Vec<u8> {
+    tcp_packet(
+        seconds,
+        micros,
+        SERVER,
+        CLIENT,
+        HTTP_SERVER_PORT,
+        CLIENT_PORT,
+        seq,
+        ack,
+        flags,
+        payload,
+    )
+}
+
+// ─── Exchange fixtures (A2.8 / PCAP-TEST-033..043) ────────────────────────────
+
+/// dns-normal: UDP query id=0x1234 example.com A + response NOERROR.
+pub fn dns_normal() -> Vec<u8> {
+    let query = dns_query(0x1234);
+    let response = dns_response(0x1234, 0);
+    let mut bytes = global_header();
+    bytes.extend(udp_packet(
+        BASE_SECONDS,
+        0,
+        CLIENT,
+        SERVER,
+        DNS_CLIENT_PORT,
+        DNS_SERVER_PORT,
+        &query,
+    ));
+    bytes.extend(udp_packet(
+        BASE_SECONDS,
+        50_000,
+        SERVER,
+        CLIENT,
+        DNS_SERVER_PORT,
+        DNS_CLIENT_PORT,
+        &response,
+    ));
+    bytes
+}
+
+/// dns-nxdomain: query + response rcode=3.
+pub fn dns_nxdomain() -> Vec<u8> {
+    let query = dns_query(0x1234);
+    let response = dns_response(0x1234, 3);
+    let mut bytes = global_header();
+    bytes.extend(udp_packet(
+        BASE_SECONDS,
+        0,
+        CLIENT,
+        SERVER,
+        DNS_CLIENT_PORT,
+        DNS_SERVER_PORT,
+        &query,
+    ));
+    bytes.extend(udp_packet(
+        BASE_SECONDS,
+        50_000,
+        SERVER,
+        CLIENT,
+        DNS_SERVER_PORT,
+        DNS_CLIENT_PORT,
+        &response,
+    ));
+    bytes
+}
+
+/// dns-timeout: query with no response.
+pub fn dns_timeout() -> Vec<u8> {
+    let query = dns_query(0x1234);
+    let mut bytes = global_header();
+    bytes.extend(udp_packet(
+        BASE_SECONDS,
+        0,
+        CLIENT,
+        SERVER,
+        DNS_CLIENT_PORT,
+        DNS_SERVER_PORT,
+        &query,
+    ));
+    bytes
+}
+
+/// tls-handshake: TCP 3-way + ClientHello(SNI=example.com) + ServerHello(TLS1.2).
+pub fn tls_handshake_exchange() -> Vec<u8> {
+    let ch_payload = tls_record(22, 0x0301, &tls_client_hello_body(0x0303));
+    let sh_payload = tls_record(22, 0x0303, &tls_server_hello_body(0x0303));
+    let mut bytes = global_header();
+    // 3-way handshake
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        10_000,
+        false,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(packet(BASE_SECONDS, 20_000, true, 1_001, 5_001, ACK, &[]));
+    // ClientHello
+    bytes.extend(packet(
+        BASE_SECONDS,
+        30_000,
+        true,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &ch_payload,
+    ));
+    // ServerHello
+    bytes.extend(packet(
+        BASE_SECONDS,
+        80_000,
+        false,
+        5_001,
+        1_101,
+        PUSH_ACK,
+        &sh_payload,
+    ));
+    bytes
+}
+
+/// tls-alert: TCP 3-way + ClientHello + Alert(level=2, desc=40).
+pub fn tls_alert() -> Vec<u8> {
+    let ch_payload = tls_record(22, 0x0301, &tls_client_hello_body(0x0303));
+    let alert_body = vec![2u8, 40u8]; // level=fatal, description=handshake_failure
+    let alert_payload = tls_record(21, 0x0303, &alert_body);
+    let mut bytes = global_header();
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        10_000,
+        false,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(packet(BASE_SECONDS, 20_000, true, 1_001, 5_001, ACK, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        30_000,
+        true,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &ch_payload,
+    ));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        90_000,
+        false,
+        5_001,
+        1_101,
+        PUSH_ACK,
+        &alert_payload,
+    ));
+    bytes
+}
+
+/// tls-incomplete: TCP 3-way + ClientHello only, no server response.
+pub fn tls_incomplete() -> Vec<u8> {
+    let ch_payload = tls_record(22, 0x0301, &tls_client_hello_body(0x0303));
+    let mut bytes = global_header();
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        10_000,
+        false,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(packet(BASE_SECONDS, 20_000, true, 1_001, 5_001, ACK, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        30_000,
+        true,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &ch_payload,
+    ));
+    bytes
+}
+
+/// encrypted-tls13: TCP 3-way + ClientHello + ServerHello(TLS1.3) + AppData.
+pub fn tls13_encrypted() -> Vec<u8> {
+    let ch_payload = tls_record(22, 0x0301, &tls_client_hello_body(0x0304));
+    let sh_payload = tls_record(22, 0x0303, &tls_server_hello_body(0x0304));
+    // Application data (opaque encrypted payload)
+    let app_data = tls_record(23, 0x0303, &[0xAA; 32]);
+    let mut bytes = global_header();
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        10_000,
+        false,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(packet(BASE_SECONDS, 20_000, true, 1_001, 5_001, ACK, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        30_000,
+        true,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &ch_payload,
+    ));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        80_000,
+        false,
+        5_001,
+        1_101,
+        PUSH_ACK,
+        &sh_payload,
+    ));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        120_000,
+        false,
+        5_001,
+        1_101,
+        PUSH_ACK,
+        &app_data,
+    ));
+    bytes
+}
+
+/// http-normal: TCP 3-way + GET / HTTP/1.1 + 200 OK.
+pub fn http_normal_exchange() -> Vec<u8> {
+    let request = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
+    let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+    let mut bytes = global_header();
+    // 3-way handshake on port 80
+    bytes.extend(http_client(BASE_SECONDS, 0, 1_000, 0, SYN, &[]));
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        10_000,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(http_client(BASE_SECONDS, 20_000, 1_001, 5_001, ACK, &[]));
+    // GET request
+    bytes.extend(http_client(
+        BASE_SECONDS,
+        30_000,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        request,
+    ));
+    // 200 response
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        80_000,
+        5_001,
+        1_036,
+        PUSH_ACK,
+        response,
+    ));
+    bytes
+}
+
+/// http-error: TCP 3-way + GET + 500.
+pub fn http_error_exchange() -> Vec<u8> {
+    let request = b"GET /api/fail HTTP/1.1\r\nHost: example.com\r\n\r\n";
+    let response = b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 5\r\n\r\nerror";
+    let mut bytes = global_header();
+    bytes.extend(http_client(BASE_SECONDS, 0, 1_000, 0, SYN, &[]));
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        10_000,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(http_client(BASE_SECONDS, 20_000, 1_001, 5_001, ACK, &[]));
+    bytes.extend(http_client(
+        BASE_SECONDS,
+        30_000,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        request,
+    ));
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        90_000,
+        5_001,
+        1_038,
+        PUSH_ACK,
+        response,
+    ));
+    bytes
+}
+
+/// http-slow-response: TCP 3-way + GET + response after 500ms.
+pub fn http_slow_response() -> Vec<u8> {
+    let request = b"GET /slow HTTP/1.1\r\nHost: example.com\r\n\r\n";
+    let response = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone";
+    let mut bytes = global_header();
+    bytes.extend(http_client(BASE_SECONDS, 0, 1_000, 0, SYN, &[]));
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        10_000,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(http_client(BASE_SECONDS, 20_000, 1_001, 5_001, ACK, &[]));
+    bytes.extend(http_client(
+        BASE_SECONDS,
+        30_000,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        request,
+    ));
+    // Response 500ms after request
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        530_000,
+        5_001,
+        1_027,
+        PUSH_ACK,
+        response,
+    ));
+    bytes
+}
+
+/// http-keepalive: same TCP flow, two request/response pairs.
+pub fn http_keepalive() -> Vec<u8> {
+    let req1 = b"GET /a HTTP/1.1\r\nHost: example.com\r\n\r\n";
+    let resp1 = b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na";
+    let req2 = b"GET /b HTTP/1.1\r\nHost: example.com\r\n\r\n";
+    let resp2 = b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nb";
+    let mut bytes = global_header();
+    // 3-way
+    bytes.extend(http_client(BASE_SECONDS, 0, 1_000, 0, SYN, &[]));
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        10_000,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(http_client(BASE_SECONDS, 20_000, 1_001, 5_001, ACK, &[]));
+    // Request 1
+    bytes.extend(http_client(
+        BASE_SECONDS,
+        30_000,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        req1,
+    ));
+    // Response 1
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        80_000,
+        5_001,
+        1_029,
+        PUSH_ACK,
+        resp1,
+    ));
+    // Request 2
+    bytes.extend(http_client(
+        BASE_SECONDS,
+        100_000,
+        1_029,
+        5_046,
+        PUSH_ACK,
+        req2,
+    ));
+    // Response 2
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        150_000,
+        5_046,
+        1_057,
+        PUSH_ACK,
+        resp2,
+    ));
+    bytes
+}
+
 /// Every committed sample, in the order `sample.yaml` lists them.
 pub fn fixtures() -> Vec<Fixture> {
     vec![
@@ -535,6 +1222,62 @@ pub fn fixtures() -> Vec<Fixture> {
             id: "tcp-one-way-001",
             file: "tcp-one-way.pcap",
             bytes: one_way(),
+        },
+        // ─── A2 exchange samples (PCAP-TEST-033..043) ─────────────────────────
+        Fixture {
+            id: "dns-normal-001",
+            file: "dns-normal.pcap",
+            bytes: dns_normal(),
+        },
+        Fixture {
+            id: "dns-nxdomain-001",
+            file: "dns-nxdomain.pcap",
+            bytes: dns_nxdomain(),
+        },
+        Fixture {
+            id: "dns-timeout-001",
+            file: "dns-timeout.pcap",
+            bytes: dns_timeout(),
+        },
+        Fixture {
+            id: "tls-handshake-001",
+            file: "tls-handshake-exchange.pcap",
+            bytes: tls_handshake_exchange(),
+        },
+        Fixture {
+            id: "tls-alert-001",
+            file: "tls-alert.pcap",
+            bytes: tls_alert(),
+        },
+        Fixture {
+            id: "tls-incomplete-001",
+            file: "tls-incomplete.pcap",
+            bytes: tls_incomplete(),
+        },
+        Fixture {
+            id: "tls13-encrypted-001",
+            file: "encrypted-tls13.pcap",
+            bytes: tls13_encrypted(),
+        },
+        Fixture {
+            id: "http-normal-001",
+            file: "http-normal.pcap",
+            bytes: http_normal_exchange(),
+        },
+        Fixture {
+            id: "http-error-001",
+            file: "http-error.pcap",
+            bytes: http_error_exchange(),
+        },
+        Fixture {
+            id: "http-slow-response-001",
+            file: "http-slow-response.pcap",
+            bytes: http_slow_response(),
+        },
+        Fixture {
+            id: "http-keepalive-001",
+            file: "http-keepalive.pcap",
+            bytes: http_keepalive(),
         },
     ]
 }
@@ -819,7 +1562,11 @@ mod tests {
     #[test]
     fn the_samples_are_distinct_and_named() {
         let list = fixtures();
-        assert_eq!(list.len(), 11, "four original plus seven behaviour samples");
+        assert_eq!(
+            list.len(),
+            22,
+            "four original plus seven behaviour plus eleven exchange samples"
+        );
         let mut names: Vec<&str> = list.iter().map(|fixture| fixture.file).collect();
         names.sort_unstable();
         names.dedup();

@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-036",
+  "file_name": "tls-handshake-exchange.pcap",
+  "category": "tls",
+  "format": "PCAP",
+  "description": "TCP three-way handshake then TLS ClientHello with SNI and ServerHello",
+  "source": "synthesized by tests/fixtures/synth.rs, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "TCP", "TLS"],
+  "expected_packets": 5,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "sha256": "1625fa7cc37ef592dcb866d3a48268cf6128a3dcc746770d16e3496a7f544745",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "PCAP-PLAN-001 A2.8 tls-handshake fixture. SNI example.com, TLS 1.2 ServerHello."
+}

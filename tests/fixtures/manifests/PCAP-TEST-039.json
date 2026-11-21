@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-039",
+  "file_name": "encrypted-tls13.pcap",
+  "category": "tls",
+  "format": "PCAP",
+  "description": "TCP three-way plus ClientHello plus ServerHello TLS 1.3 plus encrypted AppData",
+  "source": "synthesized by tests/fixtures/synth.rs, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "TCP", "TLS"],
+  "expected_packets": 6,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "sha256": "2edf5e8de08ad9a84e1d9b38a5120ed50478a0dff259a34e9ae42bbc6769a61d",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "PCAP-PLAN-001 A2.8 encrypted-tls13 fixture. Completion confidence Inferred, visibility EncryptedPayloadOnly."
+}
