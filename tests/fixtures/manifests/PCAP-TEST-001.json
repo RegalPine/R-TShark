@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-001",
+  "file_name": "tcp-basic.pcap",
+  "category": "basic",
+  "format": "PCAP",
+  "description": "One TCP conversation: handshake, one request, one response, one close",
+  "source": "synthesized by tests/fixtures/synth.rs::basic_tcp, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "TCP"],
+  "expected_packets": 6,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "sha256": "9612bc481844a43eb3d682f0e88bb4fb8526e2fc82443197ecb2fd4b920fc73a",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "Every expected value is read out of the bytes and out of the generator: 6 records of 54, 54, 54, 94, 74 and 54 bytes between 10.0.0.1:1234 and 10.0.0.2:443, one SYN, one SYN/ACK, one ACK, one 40 byte request, one 20 byte response and one FIN/ACK, no retransmitted segment, no reset and a constant 65535 window, so nothing in the sample can raise an anomaly. The committed bytes stay in tests/fixtures, unlike the PCAP-SD-014 section 4.2 layout; see PCAP-PLAN-001 A0.5. Cross-reference: sample.yaml document tcp-basic-001."
+}

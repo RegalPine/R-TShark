@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-020",
+  "file_name": "malformed.pcap",
+  "category": "malformed",
+  "format": "UNKNOWN",
+  "description": "Bytes that carry no known capture container signature at all",
+  "source": "synthesized by tests/fixtures/synth.rs::malformed, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [],
+  "expected_packets": 0,
+  "expected_flows": 0,
+  "expected_sessions": 0,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "ANALYSIS_FAILED",
+  "sha256": "ad7c1ce247e505a202a75b8f37d2f68021153bd2536b3a881cf5f5967abb72f9",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "42 bytes: four zero bytes, twenty 0xff and the text `not a capture file`. The file extension says pcap and the content says otherwise, which is exactly the trap PCAP-SD-014 section 4.4 warns about; the expectation is read from the bytes. No stage can run over it, so the only acceptable answer is a stated failure rather than an empty report. Cross-reference: sample.yaml document malformed-container-001."
+}

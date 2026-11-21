@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-019",
+  "file_name": "tcp-truncated.pcap",
+  "category": "malformed",
+  "format": "PCAP",
+  "description": "The basic conversation with its last record cut short inside the frame",
+  "source": "synthesized by tests/fixtures/synth.rs::truncated_tcp, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "TCP"],
+  "expected_packets": 5,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "INDETERMINATE",
+  "sha256": "5af2f3ff7c1058bc9be01978fe767e452e22c0e59683ce0a87459035171fa9a5",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "Five complete records plus a sixth whose header announces 54 bytes while the file stores 20. expected_packets counts complete records only; the truncated one must be reported as incomplete rather than silently dropped, which is what makes a diagnosis over this sample INDETERMINATE under PCAP-SD-006 section 10.3. Categorised under malformed because PCAP-SD-014 section 4.2 has no partial directory and the sample exists to test incomplete-input handling. Cross-reference: sample.yaml document tcp-truncated-001."
+}

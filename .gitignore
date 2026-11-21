@@ -3,5 +3,9 @@
 *.pcap
 *.pcapng
 # The samples of TECH-004 §10 are part of the repository, unlike a capture that
-# happens to be lying around in a working directory.
+# happens to be lying around in a working directory. The PCAP-SD-014 §4.2
+# taxonomy directories are curated the same way: a capture placed there is a
+# test sample and has to be committed with a manifest.
 !tests/fixtures/*.pcap
+!tests/fixtures/pcap/**/*.pcap
+!tests/fixtures/pcap/**/*.pcapng

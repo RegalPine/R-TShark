@@ -36,3 +36,113 @@ max_page_size = 1000
 level = "info"
 format = "pretty"
 include_source_location = false
+
+# The sections below are reserved by PCAP-PLAN-001 A0.4. They state the shape a
+# later phase reads; every value shown is the specification's initial
+# suggestion, commented out so nothing here changes how the server behaves
+# today. Uncomment a key only together with the phase that consumes it, and
+# record the value that actually took effect in the analysis result.
+
+# Rule configuration, consumed by A3.2 (PCAP-SD-005 section 12, PCAP-SD-001
+# section 8.4). Thresholds stay unset on purpose: the specification gives
+# example values, not tuned ones, and an invented default would read as a
+# decision nobody made. A number written below comes from PCAP-REQ-005 section
+# 11 when that names one; where it only names the knob, the line shows the key
+# with no value.
+# [detection]
+# rule_set_version = ""
+# enabled_rules = ["PCAP-RULE-TCP-001", "PCAP-RULE-DNS-001"]
+# [detection.tcp]
+# minimum_retransmission_samples =
+# retransmission_rate_threshold =
+# duplicate_ack_threshold = 3
+# high_rtt_threshold_ms =
+# zero_window_persistence_ms =
+# [detection.dns]
+# udp_timeout_ms = 3000
+# tcp_timeout_ms = 3000
+# slow_response_threshold_ms = 1000
+# enable_retry_detection = true
+# [detection.tls]
+# handshake_timeout_ms = 5000
+# enable_alert_detection = true
+# [detection.http]
+# response_timeout_ms = 5000
+# slow_response_threshold_ms = 2000
+# report_4xx = true
+# report_5xx = true
+# [detection.performance]
+# minimum_rtt_samples =
+# high_rtt_threshold_ms =
+# low_throughput_threshold_bps =
+# minimum_payload_bytes =
+# [detection.resource]
+# max_concurrent_rules =
+# max_pending_findings =
+# max_findings_per_entity =
+# max_evidence_per_finding =
+# max_correlation_candidates =
+# maximum_execution_duration_ms =
+# [detection.rules.PCAP-RULE-TCP-001]
+# enabled = true
+# severity = "medium"
+# timeout_ms = 5000
+# threshold_ms = 1000
+# min_occurrences = 1
+
+# Task, stage and list budgets, consumed by A5.7 (PCAP-SD-012 section 14). The
+# values already active above stay as they are until that phase lands.
+# [resources]
+# max_concurrent_tasks = 2
+# max_queued_tasks = 8
+# max_concurrent_stages = 2
+# task_memory_budget_bytes = 1073741824
+# task_disk_budget_bytes = 4294967296
+# mcp_default_list_limit = 50
+# mcp_max_list_limit = 500
+
+# Security policy, enforced by A5.9 (PCAP-SD-013 section 15.1). No tool
+# parameter can widen it.
+# [security]
+# allow_external_paths = false
+# allow_symlinks = false
+# max_capture_file_size = 4294967296
+# max_filter_length = 4096
+# max_output_record_size = 1048576
+# max_stderr_buffer_size = 65536
+# redact_sensitive_fields = true
+# allow_payload_export = false
+# [security.filesystem]
+# workspace_isolated = true
+# restrict_input_directories = true
+# restrict_output_directories = true
+# [security.process]
+# use_explicit_tshark_path = true
+# inherit_environment = false
+# disable_unnecessary_plugins = true
+# process_timeout_seconds = 600
+
+# Recovery behaviour, consumed by A5.10 (PCAP-SD-013 section 15.1).
+# [reliability]
+# cleanup_temp_files = true
+# terminate_orphan_processes = true
+# preserve_partial_results = true
+
+# Artifact workspace, consumed by A3.11 (PCAP-SD-011 section 9.4). Key names
+# are engineering choices: the specification states the directory layout and no
+# TOML table.
+# [artifacts]
+# root = "./var/artifacts"
+# isolate_per_task = true
+# max_task_disk_bytes = 4294967296
+# cleanup_on_completion = true
+
+# Report rendering budgets, consumed by A4.9 (PCAP-SD-007 section 16.3).
+# [report]
+# max_timeline_events = 10000
+# max_observations = 500
+# max_anomalies = 500
+# max_findings = 100
+# max_evidence_references = 1000
+# max_markdown_bytes = 2097152
+# max_json_bytes = 4194304

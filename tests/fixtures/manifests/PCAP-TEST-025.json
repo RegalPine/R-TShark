@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-025",
+  "file_name": "empty.pcap",
+  "category": "basic",
+  "format": "PCAP",
+  "description": "A valid global header followed by nothing at all",
+  "source": "synthesized by tests/fixtures/synth.rs::empty, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [],
+  "expected_packets": 0,
+  "expected_flows": 0,
+  "expected_sessions": 0,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "INDETERMINATE",
+  "sha256": "704e5e5b3234433c01fcfd1b20a306e77e985038120492dc53965c3edd38a4ea",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "24 bytes, the container header alone. The number sits outside the PCAP-SD-014 section 4.3 list, which reserves no identifier for an empty capture; PCAP-TEST-025 is therefore a local extension and must not be renumbered into the specification's range. An empty capture proves the engine reads a valid container, not that the network was healthy, so NO_ANOMALY_OBSERVED would overstate it and INDETERMINATE is the honest status. Cross-reference: sample.yaml document empty-capture-001."
+}

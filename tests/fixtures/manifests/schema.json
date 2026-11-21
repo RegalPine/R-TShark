@@ -1,0 +1,135 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://example.invalid/pcap/test-sample-manifest-1.json",
+  "title": "Test sample manifest (PCAP-SD-014 §4.4 with the §4.5 management keys)",
+  "description": "One document per capture used by the acceptance tests. `file_name` is resolved against tests/fixtures, which is where the committed samples sit today and where PCAP-PLAN-001 A0.5 leaves them; a sample added under tests/fixtures/pcap/<category>/ states that relative path here instead. Every expected value must be verified against the sample's own bytes before it is written down, never inferred from the file name (PCAP-SD-014 §4.4). The repository check lives in tests/integration/test_data.rs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "sample_id",
+    "file_name",
+    "category",
+    "format",
+    "description",
+    "source",
+    "license",
+    "generated_by",
+    "protocols",
+    "expected_packets",
+    "expected_flows",
+    "expected_sessions",
+    "expected_anomalies",
+    "expected_diagnostic_status",
+    "sha256",
+    "tolerances"
+  ],
+  "properties": {
+    "sample_id": {
+      "type": "string",
+      "pattern": "^PCAP-TEST-[0-9]{3}$",
+      "description": "Identifier from the PCAP-SD-014 §4.3 list, unique across this directory."
+    },
+    "file_name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Sample file relative to tests/fixtures. No absolute path, no parent traversal."
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "basic",
+        "tcp",
+        "dns",
+        "tls",
+        "http",
+        "performance",
+        "malformed",
+        "large"
+      ],
+      "description": "Directory of the PCAP-SD-014 §4.2 taxonomy the sample belongs to."
+    },
+    "format": {
+      "type": "string",
+      "enum": ["PCAP", "PCAPNG", "UNKNOWN"],
+      "description": "Container the engine is expected to see."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 8,
+      "description": "What the sample is for, in the acceptance matrix."
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Where the bytes came from (PCAP-SD-014 §4.5: a sample must have a stated origin)."
+    },
+    "license": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Distribution permission (PCAP-SD-014 §4.5)."
+    },
+    "generated_by": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Tool and version that produced the bytes (PCAP-SD-014 §4.5)."
+    },
+    "protocols": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Protocol layers the sample actually carries, read out of the bytes."
+    },
+    "expected_packets": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Records a correct engine run reports as complete."
+    },
+    "expected_flows": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Bidirectional flows the sample carries."
+    },
+    "expected_sessions": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Transport sessions the sample carries."
+    },
+    "expected_anomalies": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Anomaly names the detection engine must report. An empty list is a promise that the sample carries no anomaly, not a gap in the manifest."
+    },
+    "expected_diagnostic_status": {
+      "type": "string",
+      "enum": [
+        "FAULT_IDENTIFIED",
+        "ANOMALIES_IDENTIFIED",
+        "NO_ANOMALY_OBSERVED",
+        "INDETERMINATE",
+        "PARTIAL_ANALYSIS",
+        "ANALYSIS_FAILED"
+      ],
+      "description": "Overall status from PCAP-SD-006 §13.2 a correct run must reach."
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Digest of the committed bytes (PCAP-SD-014 §4.5)."
+    },
+    "tolerances": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["packets", "flows", "sessions"],
+      "description": "How far a measured run may deviate from the expectations above. A synthetic sample is exact, so zero."
+    },
+    "notes": {
+      "type": "string",
+      "description": "Anything a reader of the acceptance matrix has to know: a deviation from PCAP-SD-014 §4.3, a limitation, a follow-up phase."
+    }
+  }
+}

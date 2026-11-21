@@ -1,11 +1,14 @@
 //! Execution machinery shared by the use cases.
 //!
-//! [`scan`] owns the single rule for reading a record stream honestly, and
-//! [`registry`] owns the lifecycle of the analyses a client runs asynchronously.
-//! Neither knows anything about TShark, JSON or the wire protocol.
+//! [`scan`] owns the single rule for reading a record stream honestly,
+//! [`registry`] owns the lifecycle of the analyses a client runs asynchronously
+//! and [`pipeline`] owns the stage vocabulary a future orchestrator plans
+//! against. None of them knows anything about TShark, JSON or the wire protocol.
+pub mod pipeline;
 pub mod registry;
 pub mod scan;
 
+pub use pipeline::{CatalogError, StageCatalog, StagePlan};
 pub use registry::{
     ProgressReporter, TaskCompletion, TaskOutcome, TaskRegistry, TaskReport, TaskResult,
     DEFAULT_CANCEL_GRACE, DEFAULT_MAX_TASKS,

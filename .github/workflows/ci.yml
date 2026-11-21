@@ -35,6 +35,25 @@ jobs:
       - name: Quality gate
         run: sh scripts/check.sh
 
+  acceptance-traceability:
+    name: Acceptance and traceability
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # SD-014 §4.4 asks that a sample never be described by its file name. The
+      # manifests are checked against their own schema and against the bytes in
+      # tests/fixtures, which is pure Rust and needs no engine.
+      - name: Test data manifests
+        run: cargo test -p pcap-mcp-server --test test_data
+
+      # Every rule id PCAP-SD-005 names has to be mapped to a phase in
+      # PCAP-PLAN-001 §5.2, and every acceptance criterion has to have an
+      # owning phase. Documentation, so no toolchain beyond cargo is needed.
+      - name: Requirement to plan traceability
+        run: sh scripts/traceability.sh
+
   integration:
     name: Engine and MCP integration
     runs-on: ubuntu-latest

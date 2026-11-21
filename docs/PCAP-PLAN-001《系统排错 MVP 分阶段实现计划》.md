@@ -1,0 +1,558 @@
+# PCAP-PLAN-001《系统排错 MVP 分阶段实现计划》
+
+- 文档编号：PCAP-PLAN-001
+- 版本：V1.0
+- 状态：实施计划基线
+- 产品：PCAP Troubleshooting MCP Server（R-TShark）
+- 规范依据：`docs/` 13 份基线规范（ARCH/DOM/APP/TECH 系列）+ `docs/ext/` 21 份排错功能规范（REQ-001~007、SD-001~014）
+- 上游约束：PCAP-SD-014 §23「下一阶段：Rust 工程实施」、PCAP-REQ-004「MVP 功能范围与验收标准」
+
+---
+
+## 1. 计划定位与编制原则
+
+### 1.1 本计划回答什么
+
+`docs/ext/` 已把系统排错能力设计到 Engine 级（8 个 Engine、14 阶段流水线、30 条检测规则、10 条诊断假设模板、12 个 MCP 工具、7 层测试体系）。本计划把这些设计切成**可独立验收、可独立合入、依赖有序**的实施阶段，并明确每个阶段改哪些 crate、交付什么、以什么判据退出。
+
+### 1.2 编制原则
+
+| 编号 | 原则 | 说明 |
+|---|---|---|
+| P-01 | 规范先行、不重开架构 | 严格沿用 SD-001 §3.1 的 9 个 Crate，不新增 Crate、不新增分析层、不新增 MCP Tool（SD-014 §23 尾注、SD-003 §18、SD-005 §20、SD-011 §12 一致要求） |
+| P-02 | 既有基线不回退 | 每阶段结束时 `sh scripts/check.sh` 必须通过，且现有 9 个 MCP 工具行为不回归 |
+| P-03 | 分层可交付 | 每阶段结束都形成可运行、可测试的能力增量，不做跨阶段悬空实现 |
+| P-04 | 证据链优先 | 任何检测/诊断输出必须携带 Packet 引用与规则版本，禁止先出结论后补证据 |
+| P-05 | 流式与有界 | 新增的中间状态一律走有界通道与预算控制，禁止 `Vec` 全量收集（对应既有红线 V6/V7） |
+| P-06 | 测试同阶段落地 | 规则/算法与其固定样本回归在同一阶段交付，不留到验收阶段集中补 |
+| P-07 | 范围冻结 | MVP 期间协议与工具数量不扩（REQ-004 §11 附则）；二期能力单列于 §7 |
+
+### 1.3 不包含的内容
+
+实时抓包、主动探测、拓扑发现、ML 根因、跨 PCAP 关联、分布式平台、Web GUI（REQ-004 §9、SD-001 §1.3）。
+
+---
+
+## 2. 现状基线盘点
+
+### 2.1 已具备能力（代码实证）
+
+Rust 源码约 16.9k 行，9 crate 全部就位，对应 SD-014 §23 的 **P0~P4 已完成**：
+
+| 能力域 | 已落地位置 | 状态 |
+|---|---|---|
+| TShark 进程与解析适配 | `pcap-adapter-tshark/{command,process,capability,decode/{fields,ek,json_tree}}` | 已有 Fields 默认模式 + 能力探测 + kill 后必 reap |
+| PCAP 文件访问与授权根 | `pcap-adapter-filesystem`（AnalysisEngine 超 trait + 泛型装饰器） | 已有路径授权、大小限制、符号链接禁用 |
+| 报文查询与详情 | `pcap-domain::packet`、`pcap-application::services/{packet,statistics}` | 已有分页、流式 summarize、增量聚合 |
+| 双向 Flow 重建 | `pcap-domain::flow/{model,service}`（FlowKey/DirectionalComponent/rank_flows） | 已有五元组、方向分量、Top-N 排序 |
+| TCP 会话初判 | `pcap-domain::session/{model,service}`（HandshakeStatus/LifecycleStatus） | 已有握手与生命周期粗粒度判定 |
+| 任务生命周期 | `pcap-domain::task`（七态状态机）、`pcap-application::execution/{registry,scan}` | 已有取消令牌、超时、后台扫描 |
+| 类型化错误 | `pcap-ports::error`（AnalysisErrorKind + PCAP-001..012 映射） | 已有，无字符串匹配分类 |
+| MCP 接入 | `pcap-mcp/{tools,resources,dto,mapper}`、`pcap-mcp-server` | 9 工具 + 统一响应外壳 + CLI + 优雅关闭 |
+| 测试与门禁 | `tests/fixtures`（synth/harness + 4 pcap 样本）、`tests/{integration,mcp}`、`scripts/check.sh`、`ci.yml` | 已有全套基线测试，引擎层按 `R_TSHARK_BINARY` 门控 |
+| 排错领域契约（A0.1/A0.2 已补） | `pcap-domain/{transport,exchange,anomaly,diagnosis,evidence,timeline,report}`（14 个文件）+ `task/pipeline.rs` | 已编译与契约测试通过；只含跨阶段稳定类型，无分析算法 |
+| Stage/Artifact 端口与目录（A0.3 已补） | `pcap-ports::pipeline`、`pcap-application::execution::pipeline` | trait + `StageCatalog`/`StagePlan` 已就绪，**无调度器**，A5.3 替换 |
+| 配置骨架与安全/预算键（A0.4 已补） | `pcap-infrastructure`（`[detection][security][reliability][artifacts][report]` + `[resources]` 7 新键）、`config/default.toml` 预留注释 | 只解析+`validate()` 不变式，不被任何执行路径消费 |
+| 测试数据工程（A0.5 已补） | `tests/fixtures/{pcap,expected}/**`、`manifests/{schema.json,PCAP-TEST-*.json}`、`tests/integration/test_data.rs`、`scripts/traceability.sh`、CI `acceptance-traceability` job | 4 个现有样本已登记 manifest 并进门禁（SD-014 的 001/019/020 + 局部扩展 025）；其余 21 项待样本（§11.4） |
+
+### 2.2 关键缺口（对照 REQ-001 矩阵）
+
+排错分析链（PCAP → 行为重建 → 异常 → 关联 → 假设 → 证据 → 定位 → 报告）的**后七环全部缺失**：
+
+| REQ-001 域 | 缺口条目 | 当前状态 | 承接阶段 |
+|---|---|---|---|
+| SRC | SRC-007 截断包检测、SRC-010 捕获完整性评估、SRC-011 丢包统计 | 未实现/未满足 | A1 |
+| PRO | PRO-008/009/010 DNS、TLS、HTTP 字段提取（现仅 `_ws.col.Info` 与 frame.protocols） | 未实现 | A1 |
+| TCP | TCP-003~TCP-018：序列空间、重传、DupACK、乱序、零窗、WindowFull、RST、建连耗时、RTT、吞吐、半开、失败分类 | 仅 TCP-001/002 部分满足 | A1 |
+| DNS/TLS/APP | DNS-001~009、TLS-001~010、APP-001~011 请求响应关联与耗时 | 全部未实现 | A2 |
+| PERF | PERF-001~010 重传率、RTT 分布、时延分布、吞吐下降区间 | 仅总体字节/包数统计 | A1+A3 |
+| RCA | RCA-001~014 异常归集、多协议关联、假设生成与验证、置信度、排除证据、影响范围、建议 | 全部未实现 | A4 |
+| EVD | EVD-004~EVD-009 证据关联、可追溯、时间线、排错报告 | 仅 EVD-001~003/010 部分满足 | A3+A4 |
+| MCP | T10 anomaly_detect、T12 troubleshooting_analyze、T13 evidence_get | 未实现 | A3+A4 |
+| 治理 | 检测规则配置、资源预算、安全/可靠性配置、Stage 流水线、Artifact 管理 | 骨架已到位（A0.3/A0.4：解析 + 不变式，无消费）；调度、准入与执行未实现 | A5 |
+
+**A0 完成后的缺口状态**：上表所列后七环缺口**全部仍为未实现**——A0 只交付目录、契约、配置骨架与门禁（计划原则 P-02，零行为变更），未动任何分析算法。已关闭项仅两项：domain 模块缺失（A0.1/A0.2）与 Stage/Artifact 抽象缺失（A0.3）；配置与测试数据为部分关闭（A0.4/A0.5）。A1 开工唯一输入见 §11.7。
+
+### 2.3 结论
+
+现有实现覆盖 SD-014 §19 准入条件 1~3 与部分 4，条件 5~14 均未达成。**工作量重心不在解析适配，而在 domain 分析算法、Engine 编排与验收测试数据。**
+
+---
+
+## 3. 总体阶段划分
+
+### 3.1 阶段总览
+
+| 阶段 | 名称 | 规范依据 | SD-014 §23 对应 | 关键交付 |
+|---|---|---|---|---|
+| A0 | 基线复核与工程准备 | REQ-002、REQ-003、SD-001 §3 | P2 补齐 | 模块骨架占位、配置骨架、追溯矩阵、门禁扩展 |
+| A1 | 观察层与传输行为层 | SD-002、SD-003、REQ-001 SRC/TCP/PERF | P5、P6 | PacketObservation 流、Capture 质量评估、TCP 序列/RTT/窗口分析器 |
+| A2 | 协议交互层 | SD-004 | P7 | DNS/TLS/HTTP Exchange 重建与关联引擎 |
+| A3 | 异常检测层与证据基础 | SD-005、SD-011、REQ-005 | P8 | 30 条规则、Anomaly/Finding 归并、Evidence 索引、`anomaly_detect` + `evidence_get` |
+| A4 | 诊断智能层与呈现层 | SD-006、SD-007、REQ-006、REQ-007 | P9、P10 | 关联器、10 条假设模板、证据评估、INDETERMINATE、Timeline、JSON/Markdown 报告、`troubleshooting_analyze` |
+| A5 | 编排、生命周期、资源与安全 | SD-008、SD-009、SD-012、SD-013、SD-010 | P11、P12 | STG-001~009 流水线、Stage 状态与 Attempt、资源预算与准入、安全/可靠性配置、12 工具收敛 |
+| A6 | 集成测试与 MVP 验收 | SD-014 | P13 | 24 个固定样本 + expected/manifest、L1~L7 测试、6 类端到端场景、性能基准、验收报告 |
+
+阶段串行推进；A1/A2 内部可按协议维度并行分工；A5 的 Stage 抽象在 A0 就占位、A3/A4 以单 Stage 实现接入，避免形成两套执行路径。
+
+### 3.2 阶段依赖图
+
+```mermaid
+flowchart LR
+    A0["A0 基线复核与骨架"] --> A1["A1 观察层 + TCP 行为"]
+    A1 --> A2["A2 协议交互 Exchange"]
+    A1 --> A3["A3 异常检测 + 证据"]
+    A2 --> A3
+    A3 --> A4["A4 诊断智能 + 时间线/报告"]
+    A4 --> A5["A5 编排 + 资源 + 安全 + 12 工具"]
+    A3 --> A5
+    A5 --> A6["A6 集成测试与 MVP 验收"]
+    A4 --> A6
+```
+
+### 3.3 里程碑
+
+| 里程碑 | 完成阶段 | 判据 |
+|---|---|---|
+| M1 行为可重建 | A1 | TS-001/TS-006 所需 TCP 事实（握手、重传、RTT、零窗、RST）可由固定样本稳定复现 |
+| M2 交互可关联 | A2 | DNS/TLS/HTTP 请求响应配对与耗时可复现，未配对项显式标注 |
+| M3 异常可检测 | A3 | 30 条规则全部有测试样本与 expected，每条 Finding 可回溯 Packet |
+| M4 故障可诊断 | A4 | 6 类端到端场景的诊断输出含假设、反证、限制与 INDETERMINATE |
+| M5 系统可运行 | A5 | 12 工具全部在线，大文件与取消场景受资源预算约束 |
+| M6 MVP 可验收 | A6 | SD-014 §19 准入 14 条与 ITE-AC-001~031 全部关闭 |
+
+---
+
+## 4. 各阶段详细计划
+
+> 规模列为相对工作量参考区间（单人日），须按首个阶段实测校准；不含评审与集成等待。
+
+### A0 基线复核与工程准备
+
+**目标**：把 SD-002~SD-013 要求的模块归属固化为可编译骨架，避免后续阶段在目录与依赖方向上反复；建立追溯矩阵作为验收底稿。
+
+| 编号 | 工作项 | 涉及位置 | 规模 |
+|---|---|---|---|
+| A0.1 | 依据 REQ-002 核对建议补充的领域对象，产出「领域对象 → 现有 module」映射，确定新增模块清单：`transport`、`exchange`、`anomaly`、`diagnosis`、`evidence`、`timeline`、`report`（SD-001 §3.2） | `crates/pcap-domain/src/` | 1d |
+| A0.2 | 新增模块空骨架与 `lib.rs` 再导出，保证 domain 仍不依赖 serde/tokio/ports（DTO 一律落 `pcap-contracts`） | `pcap-domain`、`pcap-contracts` | 1d |
+| A0.3 | 定义 Stage/Artifact 抽象占位端口（仅 trait 与类型，不做调度实现），供 A3/A4 以单 Stage 形式接入 | `pcap-ports`、`pcap-application/src/execution` | 2d |
+| A0.4 | 配置骨架：预留 `[detection]`、`[security]`、`[reliability]`、`[artifacts]` 段落与解析器；对 SD-012 §14 与现有 `[resources]` 数值差异做对齐决策并记录 | `config/default.toml`、`pcap-infrastructure/src/configuration.rs` | 2d |
+| A0.5 | 测试数据工程准备：建 `tests/fixtures/pcap/{basic,tcp,dns,tls,http,performance,malformed,large}`、`expected/*`、`manifests/` 目录与 manifest schema（SD-014 §4.2、§4.4），扩展 `synth.rs` 生成能力边界评估 | `tests/fixtures/` | 3d |
+| A0.6 | 门禁扩展：`check.sh` 增加依赖方向断言（domain 不新增基础设施依赖、adapter 互不依赖）、文档追溯矩阵检查占位；CI 增加 expected/manifest 校验 job 骨架 | `scripts/check.sh`、`.github/workflows/ci.yml` | 2d |
+| A0.7 | 追溯矩阵底稿：REQ-004 §4 异常 31 项 / §5 工具 12 项 / SD-014 ITE-AC-001~031 → 阶段映射表 | 本文档 §5、§6 | 1d |
+
+**交付物**：可编译骨架、配置与门禁增量、追溯矩阵底稿、A1 开工说明。
+**出口准则**：`check.sh` 通过；domain 依赖方向断言全部为绿；空骨架不引入 dead_code 告警（`#[allow(dead_code)]` 需注明承接阶段）。
+**状态**：已完成（2026-11，实测 8.5d vs 计划 12d），交付清单、规范偏离登记与 A1 开工输入见 §11。
+
+---
+
+### A1 观察层与传输行为层
+
+**目标**：把引擎行记录提升为可分析的标准化观察对象，补齐 TCP 传输行为事实，使 REQ-001 中 TCP-003~TCP-018 与 SRC-007/010 达到「可满足」。（SD-014 §23 的 P5、P6）
+
+| 编号 | 工作项 | 规范章节 | 涉及位置 | 规模 |
+|---|---|---|---|---|
+| A1.1 | Capture Validator：文件可读性、格式、大小、截断包与解析失败计数、`CaptureMetadata` 与捕获质量评估（丢包/截断/单向性/中途开始） | SD-002 §3、REQ-001 SRC-007/010/011 | `pcap-adapter-tshark`、`pcap-domain::capture/quality` | 3d |
+| A1.2 | 能力探测按字段分组（基础/传输/DNS/TLS/HTTP），能力缺失走降级而非失败；补齐 SD-001 §5.2 默认字段表（含 `tcp.seq_raw`、`tcp.ack_raw`、`tcp.len`、`tcp.flags.str`、`dns.*`、`tls.handshake.*`、`http.*`） | SD-002 §4、§5、SD-001 §5.2 | `pcap-adapter-tshark/src/{capability,command}` | 4d |
+| A1.3 | Packet Normalizer：`PacketRecord` → `PacketObservation`（Frame/Network/Transport/Application 四层观察 + UTC 时间戳 + Option 表达缺失，禁止伪造默认值） | SD-002 §8、SD-001 §5.4 | `pcap-domain::packet/observation`、`pcap-adapter-tshark/src/mapping` | 5d |
+| A1.4 | Packet Validator 与错误隔离：单包异常降级为质量事件，不中断流；背压与取消传播贯通 | SD-002 §9、§10、§13 | `pcap-ports`、`pcap-application` | 3d |
+| A1.5 | Flow 重建升级：Flow 状态含双向报文/字节、协议分布、TCP 标志统计、报文范围与统计口径声明；分片注册表 + 有界状态 + 按完成度淘汰 | SD-003 §4~§6、§14、§15、SD-001 §6.1/6.2 | `pcap-domain::flow`、`pcap-infrastructure`（sharded registry/eviction） | 5d |
+| A1.6 | TCP 序列空间：模 \(2^{32}\) 比较、已确认/未确认区间、payload 区间跟踪 | SD-003 §8、SD-001 §6.3 | `pcap-domain::transport/sequence` | 4d |
+| A1.7 | TCP 状态机与连接生命周期（含四次挥手、半开、建连耗时、失败分类） | SD-003 §7、REQ-001 TCP-003/004/013/017/018 | `pcap-domain::transport/state`、`pcap-domain::session` | 4d |
+| A1.8 | 重传/DupACK/乱序/RST/零窗/WindowFull 行为事实计算（输出行为观察，不做异常结论） | SD-003 §8~§11、REQ-001 TCP-005~012 | `pcap-domain::transport/{retransmission,acknowledgment,window}` | 6d |
+| A1.9 | RTT 估算：Karn 思想筛选（重传歧义排除）、样本与分布聚合 | SD-003 §10、REQ-001 TCP-014 | `pcap-domain::transport/rtt` | 3d |
+| A1.10 | UDP 伪会话与 ApplicationSession 注册关联 | SD-003 §12、§13 | `pcap-domain::session` | 2d |
+| A1.11 | `flow_analyze`/`session_analyze`/`traffic_get_statistics` 输出扩展（保持既有字段兼容，新增行为事实与质量段） | SD-003 §17、REQ-003 §2 | `pcap-contracts`、`pcap-mcp/src/{tools,dto}` | 4d |
+| A1.12 | 测试：序列空间/状态机/RTT 单元测试；tcp-basic/tcp-truncated 升级 + 新增 handshake、failed_handshake、retransmission、duplicate_ack、zero_window、reset、one_way 样本与 expected | SD-003 §22、SD-014 §5、§6 | `pcap-domain`、`crates/pcap-adapter-tshark/tests`、`tests/fixtures` | 6d |
+
+**交付物**：PacketObservation 流端口、Capture 质量评估、TCP 行为分析器、7 类 TCP 样本回归。
+**出口准则**：M1 判据达成；相同输入产生确定性行为事实；大样本下峰值内存不随包数线性增长（受 A5 预算正式约束前先做趋势验证）；现有 9 工具契约无破坏性变更。
+**风险提示**：字段分组扩充会放大大输出（`occurrence=a` 多值），须先做输出规模上限验证；`_ws.col.Info` 与 `-T json` 的 `_source.layers` 信封是既有引擎契约，改命令构造/解码时须同步三处（字段表、白名单、argv 快照）。
+
+---
+
+### A2 协议交互层
+
+**目标**：重建 DNS/TLS/HTTP/1.x 的请求响应交互与耗时，使 REQ-001 DNS-001~009、TLS-001~010、APP-001~010 具备输入事实。（SD-014 §23 的 P7）
+
+| 编号 | 工作项 | 规范章节 | 涉及位置 | 规模 |
+|---|---|---|---|---|
+| A2.1 | ProtocolExchange 领域模型（exchange_id/protocol/session_id/request/response/started/completed/duration/status/evidence_refs）与消息提取管道 | SD-004 §2、§4、SD-001 §7.1 | `pcap-domain::exchange` | 4d |
+| A2.2 | DNS Analyzer：ID + Endpoint + qname/qtype 多因子关联（禁止仅用 Transaction ID）、响应码、重复查询、耗时、未匹配响应 | SD-004 §5、SD-001 §7.2 | `pcap-domain::exchange/dns` | 4d |
+| A2.3 | TLS Analyzer：ClientHello/ServerHello/Alert 识别、SNI/TLS 版本可见性、握手阶段时间线、TLS1.3 加密可见性限制建模 | SD-004 §6、SD-001 §7.3、REQ-001 TLS-010 说明 | `pcap-domain::exchange/tls` | 5d |
+| A2.4 | HTTP/1.x Analyzer：跨包重组请求响应、Keep-Alive 多请求复用、状态码统计、请求耗时、无响应识别（禁止一包一请求） | SD-004 §7、SD-001 §7.4 | `pcap-domain::exchange/http` | 6d |
+| A2.5 | Correlation Engine 与超时/生命周期管理：Exchange 完成/超时/未配对状态机 | SD-004 §9、§10 | `pcap-application`、`pcap-infrastructure`（exchange registry/correlation index） | 4d |
+| A2.6 | Exchange 级 Evidence 产出接口（为 A3 预留） | SD-004 §11 | `pcap-domain::evidence` | 2d |
+| A2.7 | `session_analyze` 扩展 ApplicationSession/Exchange 输出；HTTP/2 Stream 关联仅做占位（P1 能力） | SD-004 §16、REQ-001 APP-011 | `pcap-contracts`、`pcap-mcp` | 3d |
+| A2.8 | 测试：dns_normal/dns_nxdomain/dns_timeout/tls_handshake/tls_alert/tls_incomplete/http_normal/http_error/http_slow_response/http_keepalive/encrypted_tls13 样本与 expected/exchange | SD-014 §7、§4.3 | `tests/fixtures`、`crates/pcap-domain/tests` | 7d |
+
+**交付物**：Exchange 重建引擎 + 11 类协议交互样本。
+**出口准则**：M2 判据达成；未配对请求/响应一律显式标注而非丢弃；TLS 场景不对加密内容做未可见断言。
+
+---
+
+### A3 异常检测层与证据基础
+
+**目标**：落地规则驱动检测引擎与证据管理，交付 `anomaly_detect` 与 `evidence_get`。（SD-014 §23 的 P8 部分）
+
+| 编号 | 工作项 | 规范章节 | 涉及位置 | 规模 |
+|---|---|---|---|---|
+| A3.1 | Anomaly 领域模型：Anomaly/Finding/Category/Severity/Confidence/Lifecycle/Relation，含 rule_id、rule_version、observation_window、affected_entities、evidence_refs | SD-005 §4、SD-001 §8.5 | `pcap-domain::anomaly` | 4d |
+| A3.2 | 规则定义模型与注册表：稳定 Rule ID 命名 `PCAP-RULE-{TCP,DNS,TLS,HTTP,PERF,CAP}-NNN` + 版本 + 输入依赖声明 + 启用开关 + 阈值 + 证据策略 | SD-005 §5、§6、§12 | `pcap-domain::anomaly/rule`、`pcap-infrastructure`（rule registry/executor/finding index） | 5d |
+| A3.3 | 执行语义：输入不足返回 Skipped/InsufficientData，禁止把未知当正常 | SD-005 §6、§18 | `pcap-application` | 2d |
+| A3.4 | TCP 规则 9 条：SYN 重传、握手不完整、数据重传、快速重传、DupACK、乱序、RST、零窗、WindowFull（PCAP-RULE-TCP-001~009） | SD-005 §7、REQ-005 §4 | `pcap-application/rules/tcp` 或 domain 规则模块 | 6d |
+| A3.5 | DNS 规则 6 条：超时、NXDOMAIN、SERVFAIL、REFUSED、Retry、慢响应（PCAP-RULE-DNS-001~006） | SD-005 §8、REQ-005 §5 | `rules/dns` | 3d |
+| A3.6 | TLS 规则 4 条：握手不完整、握手超时、Alert、协商失败（PCAP-RULE-TLS-001~004） | SD-005 §9、REQ-005 §6 | `rules/tls` | 3d |
+| A3.7 | HTTP 规则 6 条：请求超时、响应不完整、未匹配响应、4xx、5xx、慢响应（PCAP-RULE-HTTP-001~006） | SD-005 §10、REQ-005 §7 | `rules/http` | 3d |
+| A3.8 | 性能规则 5 条：高重传率、高 RTT、低吞吐、长空闲、零窗持续（PCAP-RULE-PERF-001~005） | SD-005 §11、REQ-005 §8 | `rules/performance` | 3d |
+| A3.8b | 捕获质量规则 `PCAP-RULE-CAP-001`（SD-005 §5 命名规范预留位，REQ-004 §4 未列）：支撑 EVD-006 与 HYP-CAP-001，须先按 §9.3 范围冻结评审确认 | SD-005 §5、SD-006 §6 | `rules/capture` | 1d |
+| A3.9 | Severity 与 Confidence 独立计算、Finding 去重归并、多 Finding 归属同一 Anomaly、异常生命周期、覆盖率报告 | SD-005 §13~§18 | `pcap-application/detection` | 5d |
+| A3.10 | 统一超时检测机制（跨协议复用） | REQ-005 §9 | `pcap-domain::anomaly` | 2d |
+| A3.11 | Evidence & Artifact：Evidence 模型（capture_id/packet number/frame range/flow/session/exchange/time/type/direction/reliability/completeness）、引用不复制整包、按需重读详情、Artifact 生命周期与清理 | SD-011 §3~§10、SD-001 §10 | `pcap-domain::evidence`、`pcap-ports`（EvidenceRepository/ArtifactStore）、`pcap-infrastructure`（内存索引 + 临时目录） | 6d |
+| A3.12 | MCP：新增 `anomaly_detect`（scope/protocols/anomaly_types/time_range/profile，返回 task_id/anomalies/summary/coverage/limitations）与 `evidence_get`；沿用现有响应外壳与截断策略 | SD-010 §3、§5、REQ-003 §4.1/§4.4 | `pcap-mcp/src/tools`、`pcap-contracts::anomaly` | 5d |
+| A3.13 | 测试：每条规则至少 1 正 1 负样本用例；expected/anomaly 基线；Evidence 可追溯测试；规则确定性回归（同输入 + 同规则版本 = 同输出） | SD-005 §22、SD-014 §8、§10 | `crates/*/tests`、`tests/integration` | 7d |
+
+**交付物**：SD-005 明定的 30 条规则（+待评审的 CAP-001）+ Evidence 索引 + 2 个新 MCP 工具（共 11 工具）。
+**出口准则**：M3 判据达成；SD-005 §23 十七项逐条通过；REQ-004 §4 的 30 项异常类型全部有规则或由已存规则覆盖（见 §5.2 映射差异说明）。
+
+---
+
+### A4 诊断智能层与呈现层
+
+**目标**：从异常走向可解释的故障定位与报告，交付 `troubleshooting_analyze`。（SD-014 §23 的 P9、P10）
+
+| 编号 | 工作项 | 规范章节 | 涉及位置 | 规模 |
+|---|---|---|---|---|
+| A4.1 | DiagnosticContext 构建与故障事件模型（FaultEvent/FaultDomain/FaultCategory） | SD-006 §4、§5、REQ-006 §2~§4 | `pcap-domain::diagnosis` | 4d |
+| A4.2 | Anomaly Correlator：按 Flow/Session/Endpoint/Exchange/时间邻近/异常类型/共享证据七维关联，保留关联规则与置信度，禁止把时间邻近当因果 | SD-006 §5、SD-001 §9.3 | `pcap-application/diagnosis` | 5d |
+| A4.3 | 假设生成模板 10 条：HYP-TCP-001~004、HYP-DNS-001~002、HYP-TLS-001、HYP-HTTP-001~002、HYP-CAP-001 | SD-006 §6、§11、SD-001 §9.4 | `pcap-domain::diagnosis/hypothesis` | 4d |
+| A4.4 | Evidence Evaluator：支持证据/反证/中性/缺失/抓包限制/证据独立性六类处理，避免同一报文派生指标重复加权 | SD-006 §7、REQ-006 §6、SD-001 §9.5 | `pcap-application/diagnosis` | 5d |
+| A4.5 | 多假设竞争、排序与置信度模型（可解释规则化评分，非概率模型） | SD-006 §8、§9、REQ-006 §8 | `pcap-infrastructure`（评分策略） | 4d |
+| A4.6 | Finding Resolver：FaultFinding、竞争假设、诊断限制、下一步建议；证据不足必须 INDETERMINATE | SD-006 §10、REQ-006 §9~§10 | `pcap-domain::diagnosis/finding` | 3d |
+| A4.7 | Timeline Engine：聚合 PacketObservation/状态变化/Exchange/Anomaly/FaultEvent/FaultFinding，保留原始时间戳与来源引用，只排序不推断因果 | SD-007 §4~§6、SD-001 §11.1 | `pcap-domain::timeline`、`pcap-infrastructure`（索引排序） | 4d |
+| A4.8 | Report Builder 与章节模型：Executive Summary、Capture Info、Analysis Scope、Overall Assessment、Key Observations、Communication Timeline、Anomaly Analysis、Fault Diagnosis、Evidence、Diagnostic Limitations、Recommendations、Appendix | SD-007 §7~§9、REQ-007 §3~§11 | `pcap-domain::report`、`pcap-application/report` | 6d |
+| A4.9 | JSON Renderer（首期主交付）+ Markdown Renderer + Report Validation | SD-007 §10~§12、REQ-007 §12 | `pcap-infrastructure` | 4d |
+| A4.10 | 数据充分性表达：截断、范围不足、非对称流量、加密可见性、请求/响应缺失、无法证明事项 | REQ-004 §7.6、SD-007 §6 | `pcap-domain::report/summary` | 2d |
+| A4.11 | MCP：新增 `troubleshooting_analyze`（scope + analysis_options，输出含 anomalies/hypotheses/findings/timeline/evidence_refs/recommendations/limitations）；Timeline 与 Report 作为结果组成部分交付，暂不独立成工具 | SD-010 §5、SD-006 §15、SD-007 §15、REQ-004 §5 说明 | `pcap-mcp`、`pcap-contracts` | 5d |
+| A4.12 | 测试：诊断正确性测试（假设合理性、反证保留、INDETERMINATE、不过度推断）、Evidence 追溯、Timeline/Report 结构回归、5 类端到端场景前移用例 | SD-014 §9~§11、§14、SD-001 §16.3 | `tests/integration`、`crates/pcap-mcp/tests` | 8d |
+
+**交付物**：诊断引擎 + 时间线 + 报告 + 第 12 个 MVP 工具。
+**出口准则**：M4 判据达成；REQ-004 §7 输出七段全部有实现；REQ-004 §8.6 六项通过；任何结论都能回溯到 Packet 引用，否则降级为假设并标注限制。
+
+---
+
+### A5 编排、任务生命周期、资源与安全
+
+**目标**：把 A1~A4 的能力收敛为统一流水线与受控运行时，完成 SD-010 的 12 工具契约加固。（SD-014 §23 的 P11、P12）
+
+| 编号 | 工作项 | 规范章节 | 涉及位置 | 规模 |
+|---|---|---|---|---|
+| A5.1 | STG-001~009 Stage 定义与 Input/Output Artifact 契约，替换 A3/A4 的临时装配路径 | SD-008 §6、§10 | `pcap-application`、`pcap-ports` | 5d |
+| A5.2 | ExecutionPlan 构建与校验（Stage ID 唯一、依赖存在、无环、契约兼容、资源与超时策略齐备） | SD-008 §7 | `pcap-application/execution` | 4d |
+| A5.3 | Stage Scheduler 与 Executor：按依赖就绪动态调度、有限并行、同一 Flow 保持时间顺序 | SD-008 §8、§9、SD-001 §4.3 | `pcap-infrastructure` | 5d |
+| A5.4 | 失败策略与结果聚合：单阶段失败可定位、部分结果标记 PARTIAL、失败不得伪装正常 | SD-008 §14、§15、SD-001 §17.2 | `pcap-application` | 3d |
+| A5.5 | Stage 生命周期与状态一致性、Attempt 执行历史、状态事件与快照、Task Registry 查询接口 | SD-009 §3~§11 | `pcap-domain::task`、`pcap-application/execution/registry.rs` | 6d |
+| A5.6 | 取消与超时管理：Task 级 + Stage 级超时、令牌取消传播到子进程与通道、取消延迟可测量 | SD-008 §12、§13、SD-009 §6 | `pcap-adapter-tshark`、`pcap-application` | 3d |
+| A5.7 | Resource Budget 与准入控制：并发 Task、排队上限、TShark 进程数、单 Task 内存/磁盘预算、Channel 容量、输出上限、任务期限（对齐 SD-012 §14 与现有 `[resources]` 差异） | SD-012 §4~§7、§14 | `pcap-infrastructure`、`pcap-application` | 6d |
+| A5.8 | Flow/Session 状态内存治理：分片上限、淘汰策略、降级路径与明确 PARTIAL 语义 | SD-012 §7、§8、§13 | `pcap-infrastructure` | 4d |
+| A5.9 | 安全工程：输入校验与长度限制、路径与符号链接、进程显式路径与环境隔离、stderr 有界、敏感字段脱敏、载荷不导出、Task/Artifact 隔离、供应链检查 | SD-013 §4~§10、§14、§15 | `pcap-mcp`、`pcap-adapter-*`、`pcap-infrastructure` | 6d |
+| A5.10 | 可靠性工程：孤儿进程回收、临时文件清理、部分结果保留、错误隔离与恢复、日志与审计脱敏 | SD-013 §10~§13 | `pcap-mcp-server`、`pcap-infrastructure` | 3d |
+| A5.11 | MCP 契约加固：参数校验、结构化错误、同步/异步选择依据数据规模与资源限制、输出截断与继续查询提示、Description 工程化 | SD-010 §4、§6、§8~§11 | `pcap-mcp`、`pcap-contracts` | 5d |
+| A5.12 | Resources/Prompts 补齐：`pcap://anomalies/{id}`、`pcap://evidence/{id}`、`pcap://troubleshooting/{id}{,/timeline,/report}`；Prompts 补 6 个排错指导 | REQ-003 §6、§7 | `pcap-mcp/src/resources` | 3d |
+| A5.13 | 可观测性与性能基准骨架：Metrics（解析/标准化/重建/检测吞吐、峰值内存、取消延迟）+ 结构化事件日志 | SD-002 §13、SD-012 §12、§15 | `pcap-infrastructure`、`crates/*/benches` | 5d |
+
+**交付物**：统一流水线运行时、资源与安全预算落地、12 个 MVP 工具全部在线。
+**出口准则**：M5 判据达成；REQ-004 §8.7 七项 MCP 验收通过；并发不突破预算、取消后无进程/文件残留（沿用 `child.id().is_none()` + `kill -0` 探活断言）。
+
+---
+
+### A6 集成测试与 MVP 验收
+
+**目标**：按 SD-014 建立 L1~L7 完整测试与验收证据，产出 MVP 验收报告。（SD-014 §23 的 P13）
+
+| 编号 | 工作项 | 规范章节 | 涉及位置 | 规模 |
+|---|---|---|---|---|
+| A6.1 | 样本库补全：PCAP-TEST-001~024 全部落库（合成优先、真实样本补充），每个样本带 manifest 与预期结果及允许差异 | SD-014 §4.3、§4.4 | `tests/fixtures` | 6d |
+| A6.2 | L2/L3/L4 测试补齐：Engine 组件测试、TShark/文件系统 Adapter 集成测试、Pipeline 集成测试 | SD-014 §3.1、§5~§12 | `crates/*/tests`、`tests/integration` | 6d |
+| A6.3 | L5 MCP 契约测试：12 工具输入输出 schema、错误码、分页与截断、stdout 纯净性、日志走 stderr | SD-014 §13、SD-010 §14 | `tests/mcp/stdio.rs` | 4d |
+| A6.4 | L6 端到端六场景：TCP 连接失败、DNS 解析失败、TLS 握手失败、HTTP 服务异常、性能异常、综合排错（TS-001~TS-007 全覆盖） | SD-014 §14、REQ-004 §2 | `tests/integration` | 6d |
+| A6.5 | L7 非功能测试：性能基准（PCAP-BENCH-001~010 环境与指标记录法）、资源回归、安全测试 | SD-014 §15、§16、SD-012 §15 | `crates/pcap-infrastructure/benches`、`tests/integration/security.rs` | 6d |
+| A6.6 | 验收门禁自动化：准入条件 14 项与 ITE-AC-001~031 逐条可执行检查，纳入 `check.sh` 与 CI | SD-014 §18、§19、§2 | `scripts/check.sh`、`.github/workflows/ci.yml` | 4d |
+| A6.7 | MVP 验收报告编制：结果矩阵、缺陷清单（按 P0~P3 分级）、遗留处置计划、基准数据表 | SD-014 §19.1 | `docs/` | 3d |
+
+**交付物**：版本化测试数据集 + 全链路测试 + MVP 验收报告。
+**出口准则**：SD-014 §19 十四条准入全绿；无 P0/P1 遗留缺陷；P2 有处置计划；REQ-004 §11 七项完成判定全部满足。
+
+---
+
+## 5. 需求—阶段追溯矩阵
+
+### 5.1 MVP 用户场景（REQ-004 §2）
+
+| 场景 | 承接阶段 | 验收落点 |
+|---|---|---|
+| TS-001 TCP 连接失败 | A1（握手/SYN 重传/RST）→ A3（TCP-001/002）→ A4（HYP-TCP-001）→ A6 | SD-014 §14.1 |
+| TS-002 网络访问超时 | A1（重传/DupACK/零窗/响应缺失）→ A3 → A4 | SD-014 §14.5 |
+| TS-003 DNS 解析异常 | A2（Exchange 关联）→ A3（DNS 规则）→ A4（HYP-DNS-*） | SD-014 §14.2 |
+| TS-004 TLS 握手失败 | A2（握手重建）→ A3（TLS 规则）→ A4（HYP-TLS-001） | SD-014 §14.3 |
+| TS-005 HTTP 请求异常 | A2（请求响应关联）→ A3（HTTP 规则）→ A4（HYP-HTTP-*） | SD-014 §14.4 |
+| TS-006 网络性能异常 | A1（RTT/窗口/吞吐）→ A3（PERF 规则）→ A4 | SD-014 §14.5 |
+| TS-007 综合网络排错 | A1~A4 全链 + A5 流水线 + A6 端到端 | SD-014 §14.6 |
+
+### 5.2 异常类型（REQ-004 §4，共 30 项）
+
+本表逐条列出 SD-005 明定的 30 条规则与预留的 CAP-001，每条给出检测目标、承接的 REQ-004 §4 异常类型、落地阶段与 `[detection]` 阈值键；`sh scripts/traceability.sh` 以本表为准校验规则清单不漂移，新增规则必须先在此登记。
+
+| 规则 ID | 检测目标（SD-005 章节） | REQ-004 §4 异常类型 / 映射说明 | 阶段 | `[detection]` 阈值键 |
+|---|---|---|---|---|
+| PCAP-RULE-TCP-001 | TCP SYN Retransmission（§7.1） | TCP_SYN_RETRANSMISSION | A3.4 | `tcp.minimum_retransmission_samples` |
+| PCAP-RULE-TCP-002 | TCP Handshake Incomplete（§7.2） | TCP_HANDSHAKE_INCOMPLETE，并覆盖 TCP_CONNECTION_TIMEOUT（§4 第 10 项 SD-005 未列独立规则，叠加 A3.10 统一超时机制） | A3.4 | `rules.*.timeout_ms` |
+| PCAP-RULE-TCP-003 | TCP Retransmission（§7.3） | TCP_DATA_RETRANSMISSION | A3.4 | `tcp.minimum_retransmission_samples` |
+| PCAP-RULE-TCP-004 | TCP Fast Retransmission（§7.4） | TCP_FAST_RETRANSMISSION | A3.4 | `tcp.duplicate_ack_threshold` |
+| PCAP-RULE-TCP-005 | TCP Duplicate ACK（§7.5） | TCP_DUPLICATE_ACK | A3.4 | `tcp.duplicate_ack_threshold` |
+| PCAP-RULE-TCP-006 | TCP Out-of-order（§7.6） | TCP_OUT_OF_ORDER | A3.4 | `rules.*.min_occurrences` |
+| PCAP-RULE-TCP-007 | TCP RST（§7.7） | TCP_RESET | A3.4 | `rules.*.enabled` |
+| PCAP-RULE-TCP-008 | TCP Zero Window（§7.8） | TCP_ZERO_WINDOW（单次通告，与 PERF-005 的持续判定分界） | A3.4 | `rules.*.enabled` |
+| PCAP-RULE-TCP-009 | TCP Window Full（§7.9） | TCP_WINDOW_FULL | A3.4 | `rules.*.enabled` |
+| PCAP-RULE-DNS-001 | DNS Timeout（§8.1） | DNS_QUERY_TIMEOUT | A3.5 | `dns.udp_timeout_ms`、`dns.tcp_timeout_ms` |
+| PCAP-RULE-DNS-002 | DNS NXDOMAIN（§8.2） | DNS_NXDOMAIN | A3.5 | `rules.*.enabled` |
+| PCAP-RULE-DNS-003 | DNS SERVFAIL（§8.3） | DNS_SERVFAIL | A3.5 | `rules.*.enabled` |
+| PCAP-RULE-DNS-004 | DNS REFUSED（§8.4） | SD-005 多出项，REQ-004 未列，仍随同一规则表交付 | A3.5 | `rules.*.enabled` |
+| PCAP-RULE-DNS-005 | DNS Retry（§8.5） | DNS_RETRY | A3.5 | `dns.enable_retry_detection` |
+| PCAP-RULE-DNS-006 | DNS Slow Response（§8.6） | DNS_SLOW_RESPONSE | A3.5 | `dns.slow_response_threshold_ms` |
+| PCAP-RULE-TLS-001 | TLS Handshake Incomplete（§9.1） | TLS_HANDSHAKE_INCOMPLETE | A3.6 | `rules.*.enabled` |
+| PCAP-RULE-TLS-002 | TLS Handshake Timeout（§9.2） | TLS_HANDSHAKE_TIMEOUT | A3.6 | `tls.handshake_timeout_ms` |
+| PCAP-RULE-TLS-003 | TLS Alert（§9.3） | TLS_ALERT | A3.6 | `tls.enable_alert_detection` |
+| PCAP-RULE-TLS-004 | TLS Negotiation Failure（§9.4） | TLS_NEGOTIATION_FAILURE | A3.6 | `rules.*.enabled` |
+| PCAP-RULE-HTTP-001 | HTTP Request Timeout（§10.1） | HTTP_REQUEST_TIMEOUT | A3.7 | `http.response_timeout_ms` |
+| PCAP-RULE-HTTP-002 | HTTP Response Incomplete（§10.2） | SD-005 多出项，REQ-004 未列，仍随同一规则表交付 | A3.7 | `rules.*.enabled` |
+| PCAP-RULE-HTTP-003 | HTTP Unmatched Response（§10.3） | HTTP_RESPONSE_UNMATCHED；DNS 侧同类项 `DNS_RESPONSE_UNMATCHED` 无独立规则，由 A2.5 未配对 Exchange 状态 + A3.10 超时机制覆盖 | A3.7 | `rules.*.enabled` |
+| PCAP-RULE-HTTP-004 | HTTP Client Error（§10.4） | HTTP_CLIENT_ERROR | A3.7 | `http.report_4xx` |
+| PCAP-RULE-HTTP-005 | HTTP Server Error（§10.5） | HTTP_SERVER_ERROR | A3.7 | `http.report_5xx` |
+| PCAP-RULE-HTTP-006 | HTTP Slow Response（§10.6） | HTTP_SLOW_RESPONSE | A3.7 | `http.slow_response_threshold_ms` |
+| PCAP-RULE-PERF-001 | High Retransmission Rate（§11.1） | HIGH_TCP_RETRANSMISSION_RATE | A3.8 | `tcp.retransmission_rate_threshold`、`tcp.minimum_retransmission_samples` |
+| PCAP-RULE-PERF-002 | High RTT（§11.2） | HIGH_RTT | A3.8 | `performance.high_rtt_threshold_ms`、`performance.minimum_rtt_samples` |
+| PCAP-RULE-PERF-003 | Low Throughput（§11.3） | LOW_THROUGHPUT | A3.8 | `performance.low_throughput_threshold_bps`、`performance.minimum_payload_bytes` |
+| PCAP-RULE-PERF-004 | Long Idle Interval（§11.4） | LONG_IDLE_INTERVAL | A3.8 | `rules.*.threshold_ms` |
+| PCAP-RULE-PERF-005 | Zero Window Persistence（§11.5） | ZERO_WINDOW_PERSISTENCE | A3.8 | `tcp.zero_window_persistence_ms` |
+| PCAP-RULE-CAP-001 | 捕获质量（§5 命名规范预留，SD-005 无规则正文） | REQ-004 §4 未列；支撑 EVD-006 与 HYP-CAP-001，须先按 §9.3 范围冻结评审确认 | A3.8b | `rules.*.enabled`（待评审后定名） |
+
+规则总数：SD-005 明定 30 条（TCP 9 + DNS 6 + TLS 4 + HTTP 6 + PERF 5），加预留 CAP-001 最多 31 条。
+REQ-004 §4 的 30 项异常类型中 28 项有同名规则，`TCP_CONNECTION_TIMEOUT` 与 `DNS_RESPONSE_UNMATCHED` 由上表说明的机制覆盖；SD-005 另有 `DNS REFUSED`、`HTTP_RESPONSE_INCOMPLETE` 两条 REQ-004 未列的规则，随表一并交付。
+`high_rtt_threshold_ms` 在 SD-005 §12.2 与 §12.6 各出现一次，A3.2 须明确取哪一组（见 §11(d)）。
+
+
+### 5.3 MCP 工具（REQ-004 §5、SD-010 §3）
+
+| 工具 | 现状 | 阶段 |
+|---|---|---|
+| T01 capture_get_info / T02 packet_list / T03 packet_get_detail / T04 packet_search / T05 traffic_get_statistics / T06 flow_analyze / T07 session_analyze / T08 task_get_status / T09 task_cancel | 已存在 | A1/A2 输出扩展，A5.11 契约加固 |
+| T10 anomaly_detect | 缺失 | A3.12 |
+| T12 troubleshooting_analyze | 缺失 | A4.11 |
+| T13 evidence_get | 缺失 | A3.12 |
+| T11 protocol_analyze / T14 timeline_get / T15 troubleshooting_report_get | 二期 | §7 |
+
+### 5.4 验收指标（SD-014 §18）
+
+ITE-AC-001~004 → A1；005 → A2；006 → A3；007~009 → A4；010~011 → A4；012 → A5；013~020 → A6（同阶段前移）；021~024 → A5+A6；025 → A6；026~031 → A5+A6。
+
+---
+
+## 6. 配置演进计划
+
+现有 `config/default.toml` 有 `[server][tshark][filesystem][resources][analysis][logging]`，需新增/调整：
+
+| 段 | 内容 | 依据 | 落地阶段 |
+|---|---|---|---|
+| `[detection.<proto>.<rule>]` | `enabled`、`severity`、`timeout_ms`、`threshold_ms`、`min_occurrences` | SD-001 §8.4、SD-005 §21、REQ-005 §11 | A3（A0.4 已预留骨架） |
+| `[detection.{tcp,dns,tls,http,performance,resource}]` | SD-005 §12.2~§12.6 的 19 个阈值键 + §19.1 的 6 个执行上限键 | SD-005 §12、§19.1 | A3.2（A0.4 已预留骨架，阈值一律未赋值） |
+| `[resources]` 数值对齐 | 并发 Task 2、排队 8、TShark 进程 2、单 Task 内存 1 GiB、磁盘预算 4 GiB、并发 Stage 2、Channel 1024、MCP 列表默认 50/上限 500、任务期限 10 分钟 | SD-012 §14 | A5.7（A0.4 已新增 7 键；与既有三值的差异见 §11.3 与 DR-006） |
+| `[security]` | `allow_external_paths=false`、`allow_symlinks=false`、`max_capture_file_size`、`max_filter_length`、`max_output_record_size`、`max_stderr_buffer_size`、`redact_sensitive_fields`、`allow_payload_export` | SD-013 §15.1 | A5.9（A0.4 已预留骨架） |
+| `[security.filesystem]` / `[security.process]` | 工作区隔离、输入/输出目录限制、显式 tshark 路径、不继承环境、插件裁剪、进程超时 | SD-013 §15.1 | A5.9（A0.4 已预留骨架） |
+| `[reliability]` | `cleanup_temp_files`、`terminate_orphan_processes`、`preserve_partial_results` | SD-013 §15.1 | A5.10（A0.4 已预留骨架） |
+| `[artifacts]` | `root`、`isolate_per_task`、`max_task_disk_bytes`、`cleanup_on_completion` | SD-011 §9.4（规范无 TOML 表，键名为工程自定义，见 §11.6 D-03） | A3.11（A0.4 已预留骨架） |
+| `[report]` | 章节开关、输出格式（json/markdown）、大小上限与截断提示 | SD-007 §16、REQ-007 §12 | A4.9（A0.4 已预留骨架，7 个预算键） |
+
+约束：安全配置不得由 MCP Tool 参数覆盖（SD-013 §15.2）；阈值一律可配置，禁止写死在领域模型（SD-001 §13.3）；配置数值须在实测后校准并记录于 `PCAP-TECH-004` 对应测试规范。
+
+---
+
+## 7. 二期与后续（本计划不实施，仅登记）
+
+| 项目 | 依据 | 触发条件 |
+|---|---|---|
+| `protocol_analyze`、`timeline_get`、`troubleshooting_report_get` 独立成工具 | REQ-004 §5 第二阶段 | MVP 验收通过后 |
+| HTTP/2 Stream 关联、ICMP 深度分析 | REQ-004 §3、SD-004 §8 | 现有场景无法满足且有需求依据 |
+| QUIC/HTTP/3、多 PCAP 关联、分析结果持久化 | SD-001 §18.2 | MVP 后独立立项 |
+| Markdown 报告模板增强、拓扑推断 | REQ-007 §16、SD-001 §18.2 | 明确需求 |
+
+---
+
+## 8. 工程约束与风险
+
+### 8.1 必须遵守的既有工程红线
+
+| 编号 | 约束 | 来源 | 校验方式 |
+|---|---|---|---|
+| C-01 | 不新增 Crate，新能力按 SD-00X「Crate 归属」章节落位 | SD-003 §18、SD-005 §20、SD-011 §12、SD-013 §16 | `check.sh` 依赖断言 + 评审 |
+| C-02 | `pcap-domain` 不依赖 serde/tokio/rmcp/ports，不依赖 OS 安全 API | SD-013 §16、SD-003 §18.3、TECH-001 | `cargo tree` 门禁 |
+| C-03 | Adapter 之间不得互相依赖（沿用超 trait + blanket impl + 泛型） | 既有架构决策 | 门禁 + `Cargo.toml` 检查 |
+| C-04 | 大型 PCAP 必须流式 + 背压，禁止全量收集截断 | SD-001 §13.4、REQ-004 §10 | 代码检查 + 大文件测试 |
+| C-05 | 引擎契约：Info 列只能用 `_ws.col.Info`（字段表/白名单/argv 快照三处同步）；`-T json` 须先剥 `_source.layers` 信封 | 真实 TShark（Wireshark 4.6.7）实测 | `command.rs`/`decode` 单测 |
+| C-06 | 禁止 Shell 字符串拼接；子进程 kill 后必 wait 回收 | SD-001 §5.3、SD-013 §6 | argv 快照测试 + `child.id().is_none()` 断言 |
+| C-07 | 引擎测试通过 `R_TSHARK_BINARY` 门控，CI 必须显式注入否则引擎层自我跳过 | 既有 harness | CI job 配置 |
+| C-08 | clippy 首轮告警会被前序 crate 编译失败截断，判定清零只看 `check.sh` 退出码与末行标记 | 既有经验 | 门禁复跑 |
+
+### 8.2 风险登记
+
+| 编号 | 风险 | 影响 | 缓解 | 阶段 |
+|---|---|---|---|---|
+| R-01 | TCP 序列空间与重传判定边界（wrap-around、中途开始抓包、非对称路径）误判 | 排错结论错误，属 P1 缺陷 | 以固定样本 + 手工期望值锁定；`sequence.rs` 独立单测覆盖回绕与窗口滑动；结果标注观察限制 | A1 |
+| R-02 | RTT 受重传歧义污染 | 性能结论偏差 | 强制 Karn 式样本筛选，歧义样本单独计数不入统计 | A1 |
+| R-03 | TShark 字段随版本差异导致协议字段缺失 | Exchange 关联率下降 | 能力探测分组 + Skipped/InsufficientData 语义，禁止伪造默认值 | A1/A3 |
+| R-04 | HTTP/1.x 跨包重组与 Keep-Alive 关联复杂 | 交付延期 | 允许先交付请求头级关联，重组不完整时显式 PARTIAL | A2 |
+| R-05 | TLS 1.3 加密可见性被误当成握手失败 | 过度推断根因 | 建模可见性限制，规则仅在可观察事实上下结论；`encrypted_tls13` 样本守护 | A2/A3 |
+| R-06 | 30 条规则 + 新模型导致状态基数与内存膨胀 | 无界内存增长 | 分片注册表 + 淘汰 + 预算准入（A5.7/A5.8），MVP 先做趋势验证 | A3/A5 |
+| R-07 | A3/A4 临时编排与 A5 正式流水线并存 | 两套执行路径，返工 | A0.3 先定 Stage/Artifact 抽象，A3/A4 以单 Stage 接入，A5 仅替换调度 | A0~A5 |
+| R-08 | 诊断链依赖证据链完整，证据缺失时易出确定性结论 | 违反 REQ-004 §7.5 | INDETERMINATE 为强制路径并有专项测试；评审检查「无证据即无结论」 | A4 |
+| R-09 | 真实样本获取与授权 | 验收样本不全 | 优先合成样本精确构造，真实样本按可得性补充并记录差异 | A6 |
+| R-10 | 规模估算偏乐观（本文档规模列为参考区间） | 排期偏差 | A1 结束后用实测速度重估 A2~A6 | 全 |
+
+---
+
+## 9. 阶段执行与验收机制
+
+1. **阶段入口**：上一阶段出口准则全部通过并复验；开工前核对本文档对应工作项与规范章节。
+2. **阶段门禁**：每阶段至少一次 `sh scripts/check.sh` 全绿 + `sh scripts/test.sh` 末行确认引擎层真实执行 + 新增能力对应样本回归通过。
+3. **变更控制**：范围冻结（REQ-004 §11 附则）。新增工具、协议或分析规则（如 PCAP-RULE-CAP-001）须先补规范依据并记录评审结论（REQ-001 §6 调整原则），不得在编码阶段临时扩张；架构偏离须在本文档 §10 追加决策记录。
+4. **缺陷分级**：按 SD-014 §19.1 的 P0~P3 执行，P0/P1 不允许跨阶段遗留。
+5. **压缩与交接**：每阶段结束更新 §2.2 缺口状态表与 §5 追溯矩阵，作为下一阶段唯一输入。
+
+---
+
+## 10. 决策记录（实施期间追加）
+
+| 编号 | 日期 | 决策 | 依据/理由 |
+|---|---|---|---|
+| DR-001 | 计划编制时 | 采用 A0~A6 七阶段，SD-014 §23 的 P0~P4 认定已完成并从 A1（P5）起算 | 现状盘点 §2.1 代码实证 |
+| DR-002 | 计划编制时 | Timeline 与 Report 不作为 MVP 独立工具，作为 `troubleshooting_analyze` 结果组成部分交付 | REQ-004 §5 说明、SD-007 §15.1 |
+| DR-003 | 计划编制时 | 新领域对象的序列化 DTO 一律放 `pcap-contracts`，domain 保持无 serde | C-02、SD-013 §16 |
+| DR-004 | A0.3 | `StageKind`、`ArtifactKind`、`ArtifactLifecycle` 放 `pcap-domain::task`，端口层 `pcap-ports::pipeline` 只引用 domain 类型，调度目录 `StageCatalog` 放 `pcap-application::execution` | SD-009 的承接位置已由 A5.5 指定为 `pcap-domain::task`；端口不得依赖 application，枚举下沉 domain 才能让 A3/A4/A5 共用同一套执行路径（消除 R-07） |
+| DR-005 | A0.4 | `[detection]` 采用双轨形状：协议阈值组（`tcp/dns/tls/http/performance/resource`，字段名逐字照抄 SD-005 §12）+ 规则开关表（`rules.<ID>`，取自 SD-001 §8.4）并存 | 两张表各自是规范原文，删任一张都丢信息；优先级由 A3.2 裁决（`rules` 覆盖协议阈值组），A0 仅解析不消费 |
+| DR-006 | A0.4 | `[resources]` 既有三值（`max_concurrent_processes=4`、`channel_capacity=256`、`max_execution_seconds=300`）保持不动，SD-012 §14 建议的 2/1024/10 分钟延后到 A5.7 与预算准入、A6 性能基准一起落地；新增键取规范建议值 | 改这三个值会立即改变现有 9 工具的分页/超时/并发行为，违反 P-02；新增键当前无执行路径读取，写入即等于把决策推迟到真正消费它们的阶段（差异明细见 §11.3） |
+| DR-007 | A0.5 | 测试数据校验落为 Rust 集成测试（`tests/integration/test_data.rs` + `crates/pcap-mcp-server/tests/test_data.rs` 薄目标），复用 `synth.rs` 已有手写 SHA-256 与 `serde_json` dev-dependency，不引入 shell/python 脚本与新依赖 | C-02 不新增依赖；校验需要读 pcap 容器字节与帧头，只有 Rust 侧能复用既有解码 helper；CI 可直接用 `cargo test` 门禁（§11.4） |
+| DR-008 | A0.1/A0.2 | domain 骨架的类型名以规范原文为准，而非沿用 A0 开工说明的草图：`ExchangeState`（SD-004 §2.3）没有草图中的 `ExchangeStatus`；`EventSource` 取 SD-007 §4.4 的 5 类而不是按对象分类的 7 类；证据定位器叫 `EvidenceRef` 并只存 capture_id/packet_number/frame_range（REQ-007 §10.1 子集） | 骨架的价值在于一次性定下稳定词表；抄草图会造出规范里不存在的枚举名，下游 DTO、expected 基线与规则表均须再改一轮（差异逐项见 §11.2） |
+
+---
+
+## 11. A0 交付底稿（实施产出，A1 开工唯一输入）
+
+### 11.1 交付清单与实测规模
+
+| 编号 | 实际落地位置 | 状态 | 实测 vs 计划 |
+|---|---|---|---|
+| A0.1 + A0.2 | `crates/pcap-domain/src/{transport,exchange,anomaly,diagnosis,evidence,timeline,report}/`（7 模块，14 个文件，含 28 个契约断言）+ `lib.rs` 再导出与模块导览 | 完成 | 1.5d / 计划 2d |
+| A0.3 | `pcap-domain/src/task/pipeline.rs`（`StageKind` 9 项 + `ArtifactKind` 9 项 + `ArtifactLifecycle` 6 态）、`pcap-ports/src/pipeline.rs`（`StageDescriptor`/`ArtifactHandle`/`ArtifactReference`/`StageContext`/`StageOutcome`/`AnalysisStage`）、`pcap-application/src/execution/pipeline.rs`（`StageCatalog`+`StagePlan`+`CatalogError`） | 完成 | 2d / 计划 2d |
+| A0.4 | `pcap-infrastructure/src/lib.rs`（`DetectionConfig` 五阈值组 + `[detection.resource]` + `RuleTuning`、`SecurityConfig`、`ReliabilityConfig`、`ArtifactsConfig`、`ReportConfig`、`ResourceConfig` 追加 7 键、`validate()` 7 条新不变式、2 个新单测）、`config/default.toml` 预留段（全部注释，旧字段逐字节不变） | 完成 | 1.5d / 计划 2d |
+| A0.5 | 16 个 fixture 目录（`pcap/` 8 + `expected/` 7 各带 `.gitkeep`，`manifests/` 因已有内容不需占位）、`tests/fixtures/manifests/schema.json`、4 份 manifest（001/019/020/025）、`tests/integration/test_data.rs`（9 个校验测试）、`crates/pcap-mcp-server/tests/test_data.rs`、`.gitignore` 样本白名单 | 完成 | 2d / 计划 3d |
+| A0.6 | `scripts/check.sh`（依赖断言 7→20 条，逐条实测通过）、`scripts/traceability.sh`（从 SD-005 反向抽取 31 条规则 ID 与 §5.2 比对）、`.github/workflows/ci.yml` 新增 `acceptance-traceability` job | 完成 | 1d / 计划 2d |
+| A0.7 | 本节 + §5.2 改为逐条枚举 + §6 配置表回填 + §10 DR-004~DR-008 + §2 状态回填 | 完成 | 0.5d / 计划 1d |
+
+出口准则复核：`sh scripts/check.sh` 全绿；`cargo test -p pcap-mcp-server --test test_data --test samples --test security --test stdio` 无回归；骨架类型均经 `lib.rs` 可达，无新增 `#[allow(dead_code)]`；`default.toml` 旧字段值逐字节不变且 `validate()` 仍通过。
+
+### 11.2 (a) REQ-002 §3 补充对象 → domain 模块映射
+
+| REQ-002 §3 对象 | A0 落地的稳定类型 | 落位模块 | 带算法的属性补全阶段 |
+|---|---|---|---|
+| §3.1 Anomaly | `Severity` 五级（Display/FromStr 往返）、`RuleId` newtype + `PCAP-RULE-{TCP,DNS,TLS,HTTP,PERF,CAP}-NNN` 格式校验、`RuleVersion` | `domain::anomaly/{severity,rule}` | A3.1（anomaly_id/type、affected_scope、时间窗、confidence、lifecycle）、A3.2（rule registry） |
+| §3.2 Evidence | `EvidenceId`、`EvidenceType` 9 类、`EvidenceSourceRef` 7 个带类型分支、`EvidenceQuality` 4 态（以上 SD-011 §3.2~§3.4），`EvidenceRef { capture_id, packet_number, frame_range: Option<(u32, u32)> }`（SD-011 §4 引用不复制 + REQ-007 §10.1 定位子集） | `domain::evidence/reference` | A3.11（observed_at、derivation、limitations、按需重读详情） |
+| §3.3 FaultHypothesis | `ValidationStatus` 五态（Proposed/Supported/Contradicted/Inconclusive/Unverifiable）、`ConfidenceLevel` 分级占位（SD-005 §14.1） | `domain::diagnosis/confidence` | A4.2~A4.5（假设模板、支持/反证证据、分数→分档边界） |
+| §3.4 FaultFinding | 不单独占位：Finding 是 Anomaly 的归并结论，类型与 `anomaly` 同批落 | `domain::diagnosis` | A4.4 |
+| §3.5 TimelineEvent | `TimelineEventId`、`EventSource` 5 类（Packet/ProtocolReconstruction/AnomalyDetection/Diagnostic/Derived，SD-007 §4.4）、`TimelineScope`（§4.5） | `domain::timeline/event` | A4.7（跨协议组织与排序） |
+| §3.6 TroubleshootingReport | `ReportSection` 12 章枚举（SD-007 §8、REQ-007 §3~§11） | `domain::report/model` | A4.8 |
+| REQ-002 未列但 SD-004 必需：Exchange | `ExchangeId`、`ExchangeState` 7 态（SD-004 §2.3 `ProtocolExchangeState` 逐字）、`ExchangeQuality` 6 态（§2.4，与状态独立） | `domain::exchange/model` | A2.1~A2.6 |
+| SD-001 §3.2 的 transport | 仅归属注释，无空类型 | `domain::transport` | A1.6~A1.9（序列空间、状态机、RTT） |
+
+判定：SD-001 §3.2 的 7 个模块全部建立。`transport` 有意不放占位类型，因此也没有断言（无类型可断）——它的每个字段都与算法绑定，先建空壳会在 A1 全部重写；其余 6 模块共 28 个契约断言（exchange 4、anomaly 9、diagnosis 3、evidence 5、timeline 3、report 4），骨架不是零断言。`pcap-domain/Cargo.toml` 仍只有 `thiserror`（C-02 实测通过）。
+
+上表以规范原文的类型名为准，与 A0 开工说明里的形状草图有三处差异（DR-008）：① Exchange 生命周期采用 SD-004 §2.3 的七态 `ExchangeState`（Completed/TimedOut/Incomplete 即草图所列 Complete/Timeout/Partial 的规范名），而草图的 UnpairedRequest/UnpairedResponse 在规范中不是独立枚举，分别由 `Pending`+`Incomplete`（EOF 规则见 §10.4）与 `Observed` 表达，A2.5 的状态机必须保持“未配对一律显式标注”而不新增词表；② `EventSource` 取 SD-007 §4.4 的 5 类而非按对象分类的 7 类（Flow/Session/Exchange 归 `ProtocolReconstruction`，Finding 归 `AnomalyDetection`）；③ Confidence 以 `ConfidenceLevel` 分档落地，分数→分档边界当配置处理，不在 domain 写死（SD-001 §13.3）。
+
+#### A0.3 端口形状与 SD-008 的对应
+
+- `StageKind` 9 项同时给出 `STG-001~009`（SD-008 §6.1）与 `CAPTURE_VALIDATION` … `REPORT_GENERATION` 两个稳定 ID（§6.2），并内置单一前驱链与 `order()`；`ArtifactKind` 9 项与 `producer` 一一对应 §10.2；`ArtifactLifecycle` 六态逐字取自 §10.3。
+- `StageDescriptor` 只放 §5.3 的字段子集（kind/depends_on/timeout），input/output contract 与 resource/failure policy 留 A5.1。
+- `ArtifactReference` 的变体名以 SD-011 §4.3 `ArtifactStorageRef` 为准：`TemporaryFile { relative_path }`（不是绝对 `PathBuf`，避免把未授权的磁盘位置当成产物引用）与 `Indexed { entries }`（条目数属于产物元数据，**容量**属于 A5.8 预算准入，因此不在骨架里）；`Memory { key }` 同规范。
+- `StageContext` 用 `budget: Option<Duration>` 表达草图的 `deadline`（给的是剩余预算而非绝对截止，A5.3 调度器按它计算截止时刻）、用 `inputs: Vec<ArtifactHandle>` 表达草图的 `artifacts`，并额外携带 `scope`（使单 Stage 可独立测试）；`readable_inputs()` 只透传可读产物，保证 INVALID/RELEASED 不会泄漏给下游（§10.4 不复制全量数据集的推论）。
+- `StageCatalog::plan_for(scope)` 只实现 SD-008 §7.3 校验规则的极小子集（依赖存在性、自环、重复注册、环、空 scope 拒绝），**不做调度、不做并行、不接任何真实阶段**，A5.3 替换时只保留 `StagePlan` 的输出形式。
+
+### 11.3 (b) SD-012 §14 与现有 `[resources]` 的差异及对齐阶段
+
+| SD-012 §14 项 | 初始建议 | A0 后键名 | 现值 | 处置 | 消费阶段 |
+|---|---:|---|---:|---|---|
+| 最大并发 Task | 2 | `resources.max_concurrent_tasks` | 2（新增） | 取规范值 | A5.7 |
+| 最大排队 Task | 8 | `max_queued_tasks` | 8（新增） | 取规范值 | A5.7 |
+| 最大 TShark 进程 | 2 | `max_concurrent_processes` | **4**（既有） | DR-006 延后 | A5.7 + A6 基准 |
+| 单 Task 最大内存 | 1 GiB | `task_memory_budget_bytes` | 1073741824（新增） | 取规范值 | A5.7 |
+| 单 Task 临时磁盘预算 | 4 GiB | `task_disk_budget_bytes` | 4294967296（新增） | 取规范值 | A5.7、A3.11 |
+| 单 Task 最大并发 Stage | 2 | `max_concurrent_stages` | 2（新增） | 取规范值 | A5.3 |
+| Packet Channel 容量 | 1024 | `channel_capacity` | **256**（既有） | DR-006 延后 | A5.7 |
+| 单次 MCP 默认列表上限 | 50 | `mcp_default_list_limit` | 50（新增） | `validate()` 断言 ≤ 上限 | A5.7 |
+| 单次 MCP 最大列表上限 | 500 | `mcp_max_list_limit` | 500（新增） | 同上 | A5.7 |
+| 单任务默认执行期限 | 10 分钟 | `max_execution_seconds` | **300**（既有） | DR-006 延后 | A5.7 |
+
+结论：新增键全部直接取规范建议值（当前无执行路径读取，真正生效在 A5.7/A5.3），既有三值保持不变（改值即行为变更，须与预算准入和性能基准同批落地）。差异登记于 §6 与本节，A5.7 开工时以本表为唯一依据。
+
+### 11.4 (c) SD-014 §4.3 样本 → 目录 / manifest / synth 能力矩阵
+
+已入库并带 manifest 的 4 个现有样本（一律不迁移，`synth::directory()` 保持指向 `tests/fixtures/`）：
+
+| SD-014 编号 / 样本 | 现有对应物 | 目录分类 | manifest | `expected_*` 取值依据 |
+|---|---|---|---|---|
+| 001 basic_tcp.pcap | `tcp-basic.pcap`（504B/6 包，10.0.0.1:1234↔10.0.0.2:443） | `basic/` | PCAP-TEST-001 | 逐字节读容器 + `synth` 生成器语义：完整握手 + 请求/响应 + FIN，NO_ANOMALY_OBSERVED |
+| 019 partial_capture.pcap | `tcp-truncated.pcap`（470B，第 6 条 incl_len=54 实存 20） | `malformed/` | PCAP-TEST-019 | 截断记录实读；INDETERMINATE |
+| 020 malformed_capture.pcap | `malformed.pcap`（42B，无 pcap/pcapng 签名） | `malformed/` | PCAP-TEST-020 | `!synth::known_signature`；format=UNKNOWN、ANALYSIS_FAILED |
+| — 空文件（SD-014 未列） | `empty.pcap`（24B 只有全局头） | `basic/` | PCAP-TEST-025（局部扩展编号） | 0 条记录；INDETERMINATE |
+
+其余 20 项的阶段归属与 synth 能力：
+
+| 样本组 | SD-014 编号 | synth.rs 现状 | 需要的生成能力 | 补全阶段 |
+|---|---|---|---|---|
+| TCP 行为 | 002~007、018 | 仅 Ethernet+IPv4+TCP 单流，已支持 handshake/truncated/malformed/empty | 重传、DupACK、零窗通告、RST、单向（018） | A1.12 |
+| DNS | 008~010 | 无 | DNS wire format 编解码（含 NXDOMAIN/SERVFAIL/REFUSED rcode） | A2.5、A3.13 |
+| TLS | 011~013 | 无 | TLS record 层（ClientHello/Finished/Alert） | A2.6、A3.13 |
+| HTTP | 014~016、023 | 无 | HTTP 明文请求响应写入 TCP payload、Keep-Alive 复用 | A2.7、A3.13 |
+| 混合 | 017、022 | 无 | 多协议同文件、多五元组批量 | A2.9、A6 |
+| 大文件 | 021 `large_capture.pcapng` | 只写 pcap，无 pcapng | pcapng writer + 体量与预算基准 | A5.12、A6 |
+| TLS 1.3 | 024 | 无 | 可合成外观，但真实抓包才能验证可见性限制 | A6（R-09） |
+
+结论：SD-014 §4.3 的 24 项中 **22 项可纯合成**，021（pcapng + 体量）与 024（TLS 1.3 可见性）按可得性补充并记录差异（R-09）。校验链已固化为 `test_data.rs` 9 个测试：必填键、`sample_id` 唯一且形如 `PCAP-TEST-NNN`、目录/格式/状态词表、`file_name` 存在且不越出 fixtures、`sha256` 与实际字节一致、包数从容器读出、协议与 Flow/Session 数从帧头读出——新增样本缺 manifest 或值不符即 CI 红。
+
+### 11.5 (d) 31 条规则 ID → `[detection]` 键名对照结论
+
+- 阈值键逐字取自 SD-005 §12.2~§12.6，共 19 个键（TCP 5、DNS 4、TLS 2、HTTP 4、PERF 4），去掉跨组重名 `high_rtt_threshold_ms` 后 18 个，与 §5.2 表最后一列一一对应；规则级 5 键（`enabled`/`severity`/`timeout_ms`/`threshold_ms`/`min_occurrences`）取自 SD-001 §8.4。
+- SD-005 §12.1 的 `resource` 字段计划原文未列，A0 已按 §19.1 `DetectionResourcePolicy` 补齐为 `[detection.resource]` 6 键，其中 `maximum_execution_duration: Duration` 以 `maximum_execution_duration_ms` 表达（TOML 无 Duration 类型）。
+- `high_rtt_threshold_ms` 在 §12.2 与 §12.6 同名重复，`zero_window_persistence_ms` 挂在 TCP 组却服务 PERF-005：两处均保留规范原位，取值优先级由 A3.2 裁决。
+- REQ-005 §11 的形状（`detect_*` 布尔开关 + `[detection.<proto>.thresholds]`）与 SD-005 §12 不同：A0 采用 SD-005 形状，`detect_*` 语义由 `rules.<ID>.enabled` 表达。
+- 阈值字段一律 `Option = None`：REQ-005 §11 明说所列数值「均为初始示例值，不是通用协议标准或生产环境推荐阈值」，A0 不写入任何默认阈值；`default.toml` 注释里出现的数字仅在 REQ-005 §11 明列时保留，否则只列键名不赋值。
+
+### 11.6 A0 登记的规范偏离（不在 A0 修复）
+
+| 编号 | 偏离 | 事实依据 | 处置阶段 |
+|---|---|---|---|
+| D-01 | `pcap-mcp` 依赖 `pcap-domain` 与 `pcap-ports`，TECH-001 §6 矩阵该行应为「—」 | `cargo tree` 实测命中 | A5.11 契约加固；A0 未加此断言，避免门禁开局即红 |
+| D-02 | 计划 A0.4 记 `[security]` 为「§15.1 全 9 键」，SD-013 §15.1 实为 8 个标量键 + `filesystem` 3 + `process` 4 | 规范原文比对 | 按规范实现 8 键，计划文本随本节校正 |
+| D-03 | `[artifacts]` 与 `[detection.rules]` 键名无规范权威 TOML 表（SD-011 §9.4 只给目录布局，SD-005 §12 无规则表） | 规范检索 | 工程自定义，须按 §9.3 走范围冻结评审 |
+| D-04 | `enabled_rules` 与 `rules` 的键当前是字符串而非 `RuleId` | infrastructure 不依赖 domain | A3.2 在规则注册表处解析校验 |
+| D-05 | `tests/fixtures/manifests/` 当前只覆盖 4 个已入库样本（001/019/020 + 局部扩展 025） | SD-014 §4.3 列 24 项 | 随 A1.12/A2/A3/A6 逐批补齐，由 `test_data.rs` 强制 |
+
+### 11.7 A1 开工输入
+
+1. 唯一入口为本节 + §2.2 缺口表 + §5.2 规则映射表；A1 工作项不重开架构讨论（P-01）。
+2. synth 能力边界：需新增 IPv4 分片、UDP、DNS wire format、TLS record、HTTP 明文与批量大文件写入；`tests/fixtures/pcap/**` 已入库样本受 `.gitignore` 白名单放行，新增样本必须同时补 manifest，否则 `cargo test -p pcap-mcp-server --test test_data` 与 CI `acceptance-traceability` job 直接失败。
+3. 门禁基线：`check.sh` 20 条依赖方向断言 + `traceability.sh` 31 条规则映射；A1 若新增 domain 模块文件，需同时确认 `pcap-domain` 的 `serde`/`tokio`/`rmcp`/`ports` 断言仍为绿（C-02）。
+4. R-10 校准：A0 计划 12d，实测约 8.5d，即骨架/配置/门禁类工作的实际系数约为参考值的 0.71；A1 的算法类工作（34d 参考）不适用该系数，须按首个算法子项实测另算。
+
+---
+
+**计划结论**：本项目的排错能力缺口集中在「行为重建之后」的分析链，实施顺序按 SD-014 §23 给定的引擎依赖次序执行，从 A1 观察层起建、A3 出首个排错可见能力（`anomaly_detect`）、A4 出核心工具（`troubleshooting_analyze`）、A5 收敛为统一受控流水线、A6 以 24 个固定样本和 ITE-AC 矩阵完成 MVP 验收。

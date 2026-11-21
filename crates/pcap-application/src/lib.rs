@@ -15,6 +15,7 @@ pub mod execution;
 pub mod services;
 
 pub use error::{domain_error, from_domain};
+pub use execution::pipeline::{CatalogError, StageCatalog, StagePlan};
 pub use execution::registry::{
     ProgressReporter, TaskCompletion, TaskOutcome, TaskRegistry, TaskReport, TaskResult,
     DEFAULT_CANCEL_GRACE, DEFAULT_MAX_TASKS,
