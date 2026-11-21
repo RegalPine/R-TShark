@@ -1,0 +1,27 @@
+[package]
+name = "pcap-application"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies.pcap-domain]
+path = "../pcap-domain"
+
+[dependencies.pcap-ports]
+path = "../pcap-ports"
+
+[dependencies.pcap-contracts]
+path = "../pcap-contracts"
+
+[dependencies]
+tokio.workspace = true
+tokio-util.workspace = true
+futures.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true

@@ -1,0 +1,7 @@
+/target
+.env
+*.pcap
+*.pcapng
+# The samples of TECH-004 §10 are part of the repository, unlike a capture that
+# happens to be lying around in a working directory.
+!tests/fixtures/*.pcap

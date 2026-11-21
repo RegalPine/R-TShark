@@ -1,0 +1,10 @@
+# Clippy configuration (TECH-001 §5.2, TECH-004 §15.1).
+#
+# The gate runs `cargo clippy --workspace --all-targets -- -D warnings`, so every
+# value written here turns a lint off for the whole team. Only one is stated, and
+# it is stated at Clippy's own default: the port signatures return
+# `BoxStream<'_, Result<T, PortError>>` (TECH-001 §4.5), which is a complex type
+# by design. Recording the default makes that decision visible in review instead
+# of leaving it to be rediscovered as a warning, and it says plainly that no lint
+# is being relaxed to make the build pass. A lint that fires is fixed in the code.
+type-complexity-threshold = 250

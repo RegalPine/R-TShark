@@ -1,0 +1,14 @@
+# The toolchain every contributor and every CI runner gets (TECH-001 §5.2).
+#
+# "stable" and not a dated pin: the project promises no MSRV, and a dated channel
+# would silently change the lint surface under a compiler nobody reviewed. The
+# components are listed because the quality gate runs fmt and clippy; a runner
+# that only installed the compiler would fail the gate for a missing tool and
+# read it as a code problem.
+[toolchain]
+channel = "stable"
+profile = "minimal"
+components = [
+    "rustfmt",
+    "clippy",
+]

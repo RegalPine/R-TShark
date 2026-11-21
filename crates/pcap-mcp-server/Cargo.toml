@@ -1,0 +1,46 @@
+[package]
+name = "pcap-mcp-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# A composition root has one job and one executable: TECH-001 forbids a library
+# target here, because nothing may import a wiring graph.
+[[bin]]
+name = "pcap-mcp-server"
+path = "src/main.rs"
+
+[dependencies.pcap-mcp]
+path = "../pcap-mcp"
+
+[dependencies.pcap-application]
+path = "../pcap-application"
+
+[dependencies.pcap-ports]
+path = "../pcap-ports"
+
+[dependencies.pcap-adapter-tshark]
+path = "../pcap-adapter-tshark"
+
+[dependencies.pcap-adapter-filesystem]
+path = "../pcap-adapter-filesystem"
+
+[dependencies.pcap-infrastructure]
+path = "../pcap-infrastructure"
+
+[dependencies]
+rmcp = { version = "3.10", features = ["server", "transport-io"] }
+tokio.workspace = true
+clap.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+pcap-contracts = { path = "../pcap-contracts" }
+pcap-domain = { path = "../pcap-domain" }
+futures.workspace = true
+async-trait.workspace = true
+tokio-util.workspace = true
+# The stdio smoke reads and writes JSON-RPC frames, so it needs the same codec
+# the protocol layer uses, and the envelope it checks is JSON text.
+serde_json.workspace = true

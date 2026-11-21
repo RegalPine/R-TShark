@@ -1,0 +1,17 @@
+[package]
+name = "pcap-ports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies.pcap-domain]
+path = "../pcap-domain"
+
+[dependencies]
+async-trait.workspace = true
+futures.workspace = true
+thiserror.workspace = true
+tokio-util.workspace = true

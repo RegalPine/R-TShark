@@ -1,0 +1,10 @@
+# Formatting is not a matter of opinion here (TECH-001 §10.1).
+#
+# `cargo fmt --all -- --check` is the first gate in scripts/check.sh. Every value
+# below repeats what rustfmt would already do for this workspace, written down so
+# that a future rustfmt default cannot silently reformat the tree: a formatter
+# change should be a deliberate edit to this file, not a diff of 200 unrelated
+# lines in someone's pull request.
+max_width = 100
+tab_spaces = 4
+edition = "2021"

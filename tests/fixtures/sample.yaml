@@ -1,0 +1,81 @@
+# Test sample metadata (TECH-004 §10.2, §10.4).
+#
+# Every sample is synthesised by `synth.rs` in this directory; nothing here was
+# captured from a network. The recorded SHA-256 and size are verified by
+# `tests/integration/samples.rs`, which refuses a sample whose bytes drifted
+# away from what this file promises and what the generator produces.
+#
+# Fields per document:
+#   sample_id   identifier used by tests
+#   file        file name inside this directory
+#   category    TECH-004 §10.1 classification
+#   format      container the engine sees
+#   description what the sample is for
+#   sha256      digest of the committed bytes
+#   size_bytes  length of the committed bytes
+#   expected    what a correct engine run must report
+#   license     distribution permission
+#   generator   tool that produced the bytes, with its version
+---
+sample_id: tcp-basic-001
+file: tcp-basic.pcap
+category: basic
+format: pcap
+description: Ethernet/IPv4/TCP handshake, one request, one response and one close
+sha256: 9612bc481844a43eb3d682f0e88bb4fb8526e2fc82443197ecb2fd4b920fc73a
+size_bytes: 504
+expected:
+  packet_count: 6
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+  endpoints:
+    - 10.0.0.1:1234
+    - 10.0.0.2:443
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: tcp-truncated-001
+file: tcp-truncated.pcap
+category: truncated
+format: pcap
+description: The basic conversation with its final record cut short inside the frame
+sha256: 5af2f3ff7c1058bc9be01978fe767e452e22c0e59683ce0a87459035171fa9a5
+size_bytes: 470
+expected:
+  packet_count: 5
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+  incomplete_records: 1
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: malformed-container-001
+file: malformed.pcap
+category: malformed
+format: unknown
+description: Bytes that carry no known capture container signature at all
+sha256: ad7c1ce247e505a202a75b8f37d2f68021153bd2536b3a881cf5f5967abb72f9
+size_bytes: 42
+expected:
+  packet_count: 0
+  protocols: []
+  error_kind: UnsupportedFormat
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: empty-capture-001
+file: empty.pcap
+category: basic
+format: pcap
+description: A valid global header followed by nothing
+sha256: 704e5e5b3234433c01fcfd1b20a306e77e985038120492dc53965c3edd38a4ea
+size_bytes: 24
+expected:
+  packet_count: 0
+  protocols: []
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)

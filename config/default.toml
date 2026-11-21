@@ -1,0 +1,38 @@
+[server]
+name = "rust-pcap-mcp"
+transport = "stdio"
+shutdown_timeout_seconds = 15
+
+[tshark]
+executable = "tshark"
+# Search the PATH for an executable when `executable` is left empty. With this
+# off and nothing configured, startup refuses: there is no engine to run.
+discovery_enabled = true
+startup_check = true
+disable_name_resolution = true
+default_output_format = "fields"
+
+[filesystem]
+allowed_roots = ["./captures"]
+follow_symlinks = false
+max_capture_file_bytes = 10737418240
+
+[resources]
+max_execution_seconds = 300
+max_concurrent_processes = 4
+max_output_bytes = 8388608
+max_stderr_bytes = 1048576
+max_record_bytes = 1048576
+channel_capacity = 256
+max_page_size = 1000
+
+[analysis]
+default_packet_limit = 1000
+max_packet_limit = 10000
+default_page_size = 100
+max_page_size = 1000
+
+[logging]
+level = "info"
+format = "pretty"
+include_source_location = false

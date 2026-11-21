@@ -1,0 +1,38 @@
+[server]
+name = "rust-pcap-mcp"
+transport = "stdio"
+# A development stop is quick: a wedged engine is a bug to reproduce, not a
+# production flow to protect.
+shutdown_timeout_seconds = 5
+
+[tshark]
+executable = "tshark"
+discovery_enabled = true
+startup_check = true
+disable_name_resolution = false
+default_output_format = "fields"
+
+[filesystem]
+allowed_roots = ["./captures", "./tests/fixtures"]
+follow_symlinks = false
+max_capture_file_bytes = 2147483648
+
+[resources]
+max_execution_seconds = 60
+max_concurrent_processes = 2
+max_output_bytes = 4194304
+max_stderr_bytes = 1048576
+max_record_bytes = 1048576
+channel_capacity = 64
+max_page_size = 500
+
+[analysis]
+default_packet_limit = 200
+max_packet_limit = 2000
+default_page_size = 50
+max_page_size = 500
+
+[logging]
+level = "debug"
+format = "pretty"
+include_source_location = true

@@ -1,0 +1,21 @@
+[package]
+name = "pcap-adapter-filesystem"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies.pcap-domain]
+path = "../pcap-domain"
+
+[dependencies.pcap-ports]
+path = "../pcap-ports"
+
+[dependencies]
+tokio.workspace = true
+tokio-util.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+tracing.workspace = true

@@ -1,0 +1,12 @@
+//! Outbound capabilities required by application use cases.
+//!
+//! Ports speak domain types only: no engine command line, no wire format and no
+//! serialization derive appear here. Records travel as bounded streams so that a
+//! use case can stop as soon as it has answered the question it was asked.
+mod analyzer;
+mod capture;
+mod error;
+
+pub use analyzer::{collect_records, PacketAnalyzer, PacketDetailAnalyzer, PacketStreamQuery};
+pub use capture::{CaptureInfo, CaptureInfoPort, CaptureMetadata, CaptureMetadataReader};
+pub use error::{AnalysisError, AnalysisErrorKind};

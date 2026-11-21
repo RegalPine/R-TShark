@@ -1,0 +1,106 @@
+# The quality gates of TECH-004 §15, in the layering §15.4 asks for.
+#
+# Fast Check has to stay fast and has to pass on a machine without TShark: every
+# engine-dependent test skips itself there and says so. The layers that need a
+# real engine, or that exist to attack the implementation, run separately.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "3"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  fast-check:
+    name: PR fast check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml decides the version; only the components have to be
+      # added to the runner's preinstalled toolchain.
+      - name: Add the lint tooling
+        run: rustup component add rustfmt clippy
+
+      # fmt, check --all-targets, clippy -D warnings, the workspace tests and the
+      # dependency-direction assertions of TECH-001, in that order, in one place
+      # so CI and a developer's machine cannot drift apart.
+      - name: Quality gate
+        run: sh scripts/check.sh
+
+  integration:
+    name: Engine and MCP integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install TShark
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tshark
+          tshark --version | head -n 1
+
+      # The adapter tests of TECH-004 §12.1 only run against a real engine; the
+      # name states where it is so a runner with several installs cannot pick a
+      # different one than the version printed above.
+      - name: Decoder and process supervision against TShark
+        run: cargo test -p pcap-adapter-tshark --test engine
+        env:
+          R_TSHARK_BINARY: /usr/bin/tshark
+
+      # The samples of §10, the security table of §14 and the protocol contract
+      # over the real stdio transport. R_TSHARK_BINARY also turns on the §12.3
+      # chain test, which reads one committed sample through every tool with the
+      # engine installed above; the other tests keep their scripted engine, which
+      # is what lets them promise an output a real engine cannot.
+      - name: Samples, security scenarios and MCP protocol
+        run: |
+          cargo test -p pcap-mcp-server --test samples
+          cargo test -p pcap-mcp-server --test security
+          cargo test -p pcap-mcp-server --test stdio
+        env:
+          R_TSHARK_BINARY: /usr/bin/tshark
+
+  security:
+    name: Security checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # The §14 table is asserted against the built server, scripted engine and
+      # all, so this layer does not need TShark: it needs the real binary.
+      - name: Security scenarios of TECH-004 §14
+        run: cargo test -p pcap-mcp-server --test security
+
+      # Advisory coverage of §15.3. A registry outage or a toolchain hiccup must
+      # not hide a failing test above, so this reports without blocking; a known
+      # advisory is fixed or ignored in Cargo.lock's own audit config, never by
+      # turning this step off.
+      - name: Dependency advisories
+        continue-on-error: true
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
+  release-build:
+    name: Release build
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: cargo build --workspace --release
+
+      - name: State the binary that was built
+        run: ./target/release/pcap-mcp-server --help | head -n 20

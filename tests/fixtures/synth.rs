@@ -1,0 +1,567 @@
+//! Byte-level capture fixtures, generated rather than collected.
+//!
+//! Every sample is synthesised here so the repository holds no captured user
+//! traffic (TECH-004 §10.3): the frames are well-formed Ethernet + IPv4 + TCP
+//! with real checksums over addresses from RFC 5737's documentation space, and
+//! the payload is filler. The malformed and truncated variants are the honest
+//! failure shapes an engine has to survive: a container it cannot recognise and
+//! a record that ends before the length header promised.
+//!
+//! The module is included with `#[path]` by the test targets that need it, so it
+//! depends on nothing outside `std` and may carry functions one target does not
+//! use.
+#![allow(dead_code)]
+
+/// One sample: the identifier `sample.yaml` describes, its file name and bytes.
+pub struct Fixture {
+    pub id: &'static str,
+    pub file: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+/// The documentation-space pair every sample talks between.
+pub const CLIENT: [u8; 4] = [10, 0, 0, 1];
+pub const CLIENT_PORT: u16 = 1234;
+pub const SERVER: [u8; 4] = [10, 0, 0, 2];
+pub const SERVER_PORT: u16 = 443;
+/// Common epoch base, so timestamps read as a plausible capture time.
+pub const BASE_SECONDS: u32 = 1_700_000_000;
+/// TCP flags as the engine reports them.
+pub const SYN: u8 = 0x02;
+pub const SYN_ACK: u8 = 0x12;
+pub const ACK: u8 = 0x10;
+pub const PUSH_ACK: u8 = 0x18;
+pub const FIN_ACK: u8 = 0x11;
+
+/// pcap global header, little-endian magic, Ethernet on the wire.
+pub fn global_header() -> Vec<u8> {
+    let mut header = Vec::with_capacity(24);
+    header.extend_from_slice(&0xa1b2_c3d4u32.to_le_bytes()); // microseconds format
+    header.extend_from_slice(&2u16.to_le_bytes()); // major
+    header.extend_from_slice(&4u16.to_le_bytes()); // minor
+    header.extend_from_slice(&0u32.to_le_bytes()); // thiszone
+    header.extend_from_slice(&0u32.to_le_bytes()); // sigfigs
+    header.extend_from_slice(&262_144u32.to_le_bytes()); // snaplen
+    header.extend_from_slice(&1u32.to_le_bytes()); // DLT_EN10MB
+    header
+}
+
+/// One RFC 791 header with a correct checksum over its own bytes.
+fn ipv4(source: [u8; 4], destination: [u8; 4], payload_len: usize) -> Vec<u8> {
+    let total = 20 + payload_len;
+    let mut header = vec![
+        0x45,
+        0x00,
+        (total >> 8) as u8,
+        total as u8,
+        0x00,
+        0x01, // identification
+        0x40,
+        0x00, // do-not-fragment
+        64,
+        6, // next protocol: TCP
+        0x00,
+        0x00, // checksum placeholder
+    ];
+    header.extend_from_slice(&source);
+    header.extend_from_slice(&destination);
+    let sum = inet_checksum(&header);
+    header[10] = (sum >> 8) as u8;
+    header[11] = sum as u8;
+    header
+}
+
+/// One RFC 793 segment with a checksum over its pseudo-header.
+#[allow(clippy::too_many_arguments)]
+fn tcp(
+    source_port: u16,
+    destination_port: u16,
+    sequence: u32,
+    acknowledge: u32,
+    flags: u8,
+    payload: &[u8],
+    source: [u8; 4],
+    destination: [u8; 4],
+) -> Vec<u8> {
+    let mut segment = Vec::with_capacity(20 + payload.len());
+    segment.extend_from_slice(&source_port.to_be_bytes());
+    segment.extend_from_slice(&destination_port.to_be_bytes());
+    segment.extend_from_slice(&sequence.to_be_bytes());
+    segment.extend_from_slice(&acknowledge.to_be_bytes());
+    segment.push(0x50); // data offset: 20 bytes, no options
+    segment.push(flags);
+    segment.extend_from_slice(&65_535u16.to_be_bytes()); // window
+    segment.extend_from_slice(&0u16.to_be_bytes()); // checksum placeholder
+    segment.extend_from_slice(&0u16.to_be_bytes()); // urgent pointer
+    segment.extend_from_slice(payload);
+    let mut pseudo = Vec::with_capacity(12 + segment.len());
+    pseudo.extend_from_slice(&source);
+    pseudo.extend_from_slice(&destination);
+    pseudo.push(0);
+    pseudo.push(6);
+    pseudo.extend_from_slice(&(segment.len() as u16).to_be_bytes());
+    pseudo.extend_from_slice(&segment);
+    let sum = inet_checksum(&pseudo);
+    let offset = 16;
+    segment[offset] = (sum >> 8) as u8;
+    segment[offset + 1] = sum as u8;
+    segment
+}
+
+/// One Ethernet frame carrying the given IP payload.
+fn ethernet(source_mac: u8, destination_mac: u8, ip: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(14 + ip.len());
+    frame.extend_from_slice(&[0x0a, 0, 0, 0, 0, destination_mac]);
+    frame.extend_from_slice(&[0x0a, 0, 0, 0, 0, source_mac]);
+    frame.extend_from_slice(&0x0800u16.to_be_bytes());
+    frame.extend_from_slice(ip);
+    frame
+}
+
+/// A record header plus the frame it stores.
+fn record(seconds: u32, micros: u32, frame: &[u8]) -> Vec<u8> {
+    let mut block = Vec::with_capacity(16 + frame.len());
+    block.extend_from_slice(&seconds.to_le_bytes());
+    block.extend_from_slice(&micros.to_le_bytes());
+    block.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+    block.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+    block.extend_from_slice(frame);
+    block
+}
+
+/// One client-to-server or server-to-client frame, fully assembled.
+#[allow(clippy::too_many_arguments)]
+fn packet(
+    seconds: u32,
+    micros: u32,
+    from_client: bool,
+    sequence: u32,
+    acknowledge: u32,
+    flags: u8,
+    payload: &[u8],
+) -> Vec<u8> {
+    let (source, destination, source_port, destination_port, source_mac, destination_mac) =
+        if from_client {
+            (CLIENT, SERVER, CLIENT_PORT, SERVER_PORT, 1u8, 2u8)
+        } else {
+            (SERVER, CLIENT, SERVER_PORT, CLIENT_PORT, 2u8, 1u8)
+        };
+    let transport = tcp(
+        source_port,
+        destination_port,
+        sequence,
+        acknowledge,
+        flags,
+        payload,
+        source,
+        destination,
+    );
+    let mut ip_packet = ipv4(source, destination, transport.len());
+    ip_packet.extend_from_slice(&transport);
+    record(
+        seconds,
+        micros,
+        &ethernet(source_mac, destination_mac, &ip_packet),
+    )
+}
+
+/// The basic handshake plus one request, one response and one close.
+pub fn basic_tcp() -> Vec<u8> {
+    let request = vec![b'G'; 40];
+    let response = vec![b'R'; 20];
+    let mut bytes = global_header();
+    bytes.extend_from_slice(&handshake_frames(&request, &response));
+    bytes
+}
+
+/// The six records of the basic sample, in the order they appear on the wire.
+fn handshake_frames(request: &[u8], response: &[u8]) -> Vec<u8> {
+    let mut blocks = Vec::new();
+    blocks.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    blocks.extend(packet(
+        BASE_SECONDS,
+        10_000,
+        false,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    blocks.extend(packet(BASE_SECONDS, 20_000, true, 1_001, 5_001, ACK, &[]));
+    blocks.extend(packet(
+        BASE_SECONDS,
+        30_000,
+        true,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        request,
+    ));
+    blocks.extend(packet(
+        BASE_SECONDS,
+        40_000,
+        false,
+        5_001,
+        1_041,
+        PUSH_ACK,
+        response,
+    ));
+    blocks.extend(packet(
+        BASE_SECONDS,
+        50_000,
+        true,
+        1_041,
+        5_021,
+        FIN_ACK,
+        &[],
+    ));
+    blocks
+}
+
+/// A capture whose last record announces more bytes than the file stores.
+pub fn truncated_tcp() -> Vec<u8> {
+    let request = vec![b'G'; 40];
+    let response = vec![b'R'; 20];
+    let mut bytes = global_header();
+    let blocks = handshake_frames(&request, &response);
+    // The first five records stay intact; the sixth is cut inside its frame.
+    let keep = blocks.len() - 34;
+    bytes.extend_from_slice(&blocks[..keep]);
+    bytes
+}
+
+/// A file whose container signature is not pcap at all.
+pub fn malformed() -> Vec<u8> {
+    let mut bytes = vec![0u8; 4]; // no known magic
+    bytes.extend_from_slice(&[0xff; 20]);
+    bytes.extend_from_slice(b"not a capture file");
+    bytes
+}
+
+/// A valid container with nothing inside it.
+pub fn empty() -> Vec<u8> {
+    global_header()
+}
+
+/// Every committed sample, in the order `sample.yaml` lists them.
+pub fn fixtures() -> Vec<Fixture> {
+    vec![
+        Fixture {
+            id: "tcp-basic-001",
+            file: "tcp-basic.pcap",
+            bytes: basic_tcp(),
+        },
+        Fixture {
+            id: "tcp-truncated-001",
+            file: "tcp-truncated.pcap",
+            bytes: truncated_tcp(),
+        },
+        Fixture {
+            id: "malformed-container-001",
+            file: "malformed.pcap",
+            bytes: malformed(),
+        },
+        Fixture {
+            id: "empty-capture-001",
+            file: "empty.pcap",
+            bytes: empty(),
+        },
+    ]
+}
+
+/// Writes every sample into `directory`, which the caller created.
+pub fn write_into(directory: &std::path::Path) -> Vec<Fixture> {
+    fixtures()
+        .into_iter()
+        .inspect(|fixture| {
+            let path = directory.join(fixture.file);
+            std::fs::write(&path, &fixture.bytes)
+                .unwrap_or_else(|failure| panic!("write {}: {failure}", path.display()));
+        })
+        .collect()
+}
+
+/// Where the committed samples and their metadata live.
+///
+/// Every crate under `crates/` is two directories below the repository root, so
+/// one hop resolves the samples for any test target that includes this file.
+pub fn directory() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("a crate sits inside crates/")
+        .join("tests")
+        .join("fixtures")
+}
+
+/// True when the file opens with a container signature the project recognises.
+pub fn known_signature(bytes: &[u8]) -> bool {
+    let Some(head) = bytes.get(..4) else {
+        return false;
+    };
+    // pcap in either byte order, and the pcapng block-start pattern.
+    matches!(
+        head,
+        [0xd4, 0xc3, 0xb2, 0xa1] | [0xa1, 0xb2, 0xc3, 0xd4] | [0x0a, 0x0d, 0x0d, 0x0a]
+    )
+}
+
+/// Length stored for the record whose 16-byte header starts at `offset`.
+///
+/// The pcap record header is `ts_sec`, `ts_usec`, `incl_len`, `orig_len`, so the
+/// two lengths sit at +8 and +12 - reading the first four bytes instead yields a
+/// timestamp, which is a mistake worth making impossible.
+pub fn stored_length(bytes: &[u8], offset: usize) -> Option<usize> {
+    let head: [u8; 4] = bytes.get(offset + 8..offset + 12)?.try_into().ok()?;
+    Some(u32::from_le_bytes(head) as usize)
+}
+
+/// Length the frame had on the wire, next to the stored one.
+pub fn original_length(bytes: &[u8], offset: usize) -> Option<usize> {
+    let head: [u8; 4] = bytes.get(offset + 12..offset + 16)?.try_into().ok()?;
+    Some(u32::from_le_bytes(head) as usize)
+}
+
+/// The frame of the record starting at `offset`, when the file stores it whole.
+pub fn frame(bytes: &[u8], offset: usize) -> Option<&[u8]> {
+    let stored = stored_length(bytes, offset)?;
+    let end = offset.checked_add(16)?.checked_add(stored)?;
+    bytes.get(offset + 16..end)
+}
+
+/// Every complete frame of a container, and whether a record was cut short.
+pub fn scan(bytes: &[u8]) -> (Vec<Vec<u8>>, bool) {
+    if !known_signature(bytes) {
+        return (Vec::new(), false);
+    }
+    let mut frames = Vec::new();
+    // 24 bytes of global header precede the first record.
+    let mut offset = 24;
+    while offset < bytes.len() {
+        let Some(stored) = stored_length(bytes, offset) else {
+            return (frames, true);
+        };
+        let Some(frame) = frame(bytes, offset) else {
+            return (frames, true);
+        };
+        frames.push(frame.to_vec());
+        offset += 16 + stored;
+    }
+    (frames, false)
+}
+
+/// RFC 1071 one's-complement checksum.
+pub fn inet_checksum(data: &[u8]) -> u16 {
+    let mut sum: u32 = 0;
+    let (pairs, tail) = data.as_chunks::<2>();
+    for pair in pairs {
+        sum += u16::from_be_bytes(*pair) as u32;
+    }
+    if let Some(&tail) = tail.first() {
+        sum += u32::from(tail) << 8;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// Lower-case hex SHA-256, so `sample.yaml` can be verified without a dependency.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    const ROUND: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut state: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut message = bytes.to_vec();
+    let bits = (bytes.len() as u64).wrapping_mul(8);
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&bits.to_be_bytes());
+    // The padding above leaves nothing over, and saying so keeps a padding bug
+    // from turning into a silently skipped tail.
+    let (blocks, remainder) = message.as_chunks::<64>();
+    debug_assert!(remainder.is_empty(), "SHA-256 padding leaves a tail");
+    for block in blocks {
+        let mut word = [0u32; 64];
+        for index in 0..16 {
+            word[index] = u32::from_be_bytes([
+                block[index * 4],
+                block[index * 4 + 1],
+                block[index * 4 + 2],
+                block[index * 4 + 3],
+            ]);
+        }
+        for index in 16..64 {
+            let s0 = word[index - 15].rotate_right(7)
+                ^ word[index - 15].rotate_right(18)
+                ^ (word[index - 15] >> 3);
+            let s1 = word[index - 2].rotate_right(17)
+                ^ word[index - 2].rotate_right(19)
+                ^ (word[index - 2] >> 10);
+            word[index] = word[index - 16]
+                .wrapping_add(s0)
+                .wrapping_add(word[index - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d) = (state[0], state[1], state[2], state[3]);
+        let (mut e, mut f, mut g, mut h) = (state[4], state[5], state[6], state[7]);
+        for index in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let choose = (e & f) ^ ((!e) & g);
+            let first = h
+                .wrapping_add(s1)
+                .wrapping_add(choose)
+                .wrapping_add(ROUND[index])
+                .wrapping_add(word[index]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let majority = (a & b) ^ (a & c) ^ (b & c);
+            let second = s0.wrapping_add(majority);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(first);
+            d = c;
+            c = b;
+            b = a;
+            a = first.wrapping_add(second);
+        }
+        for (slot, value) in [a, b, c, d, e, f, g, h].into_iter().zip(state.iter_mut()) {
+            *value = value.wrapping_add(slot);
+        }
+    }
+    state
+        .iter()
+        .map(|word| format!("{word:08x}"))
+        .collect::<String>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_matches_the_published_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        // A two-block message exercises the padding path as well.
+        assert_eq!(
+            sha256_hex(&[b'a'; 100]),
+            "2816597888e4a0d3a36b82b83316ab32680eb8f00f8cd3b904d681246d285a0e"
+        );
+    }
+
+    #[test]
+    fn the_basic_sample_is_a_six_record_tcp_conversation() {
+        let bytes = basic_tcp();
+        assert_eq!(&bytes[..4], &0xa1b2_c3d4u32.to_le_bytes());
+        assert_eq!(&bytes[20..24], &1u32.to_le_bytes(), "Ethernet link type");
+        assert_eq!(bytes.len(), 504, "24 + six records with their headers");
+        let (frames, truncated) = scan(&bytes);
+        assert!(!truncated, "the file ends exactly after the sixth record");
+        assert_eq!(frames.len(), 6);
+        let mut offset = 24;
+        for frame in &frames {
+            assert_eq!(
+                stored_length(&bytes, offset),
+                original_length(&bytes, offset),
+                "no record is snaplen-truncated"
+            );
+            assert_eq!(
+                &bytes[offset + 16..offset + 16 + frame.len()],
+                frame.as_slice()
+            );
+            assert_eq!(frame[0], 0x0a, "frame starts with the destination mac");
+            offset += 16 + frame.len();
+        }
+        assert_eq!(offset, bytes.len(), "records fill the file exactly");
+    }
+
+    #[test]
+    fn every_frame_carries_a_verifiable_ipv4_and_tcp_checksum() {
+        let (frames, _truncated) = scan(&basic_tcp());
+        assert_eq!(frames.len(), 6);
+        for frame in frames {
+            let ip = &frame[14..];
+            let header_len = usize::from(ip[0] & 0x0f) * 4;
+            assert_eq!(inet_checksum(&ip[..header_len]), 0, "IPv4 header checksum");
+            let transport = &ip[header_len..];
+            let mut pseudo = Vec::with_capacity(12 + transport.len());
+            pseudo.extend_from_slice(&ip[12..20]);
+            pseudo.push(0);
+            pseudo.push(6);
+            pseudo.extend_from_slice(&(transport.len() as u16).to_be_bytes());
+            pseudo.extend_from_slice(transport);
+            assert_eq!(inet_checksum(&pseudo), 0, "TCP checksum");
+        }
+    }
+
+    #[test]
+    fn the_truncated_sample_stops_inside_a_record() {
+        let full = basic_tcp();
+        let short = truncated_tcp();
+        assert!(short.len() < full.len(), "bytes really were removed");
+        assert_eq!(&short[..full.len().min(short.len())], &full[..short.len()]);
+        let (frames, truncated) = scan(&short);
+        assert_eq!(frames.len(), 5, "the sixth record is the incomplete one");
+        assert!(truncated, "and the file says so by ending inside it");
+        let (full_frames, _end) = scan(&full);
+        assert_eq!(full_frames.len(), 6, "the uncut sample holds all six");
+        assert!(
+            frames
+                .iter()
+                .zip(&full_frames)
+                .all(|(kept, original)| kept == original),
+            "the intact records are unchanged"
+        );
+    }
+
+    #[test]
+    fn the_malformed_sample_has_no_container_signature() {
+        let bytes = malformed();
+        assert_eq!(magic(&bytes), Some(0));
+        assert_eq!(magic(&basic_tcp()), Some(0xa1b2_c3d4));
+        assert_eq!(magic(&empty()), Some(0xa1b2_c3d4));
+        assert!(!known_signature(&bytes), "and no reader would accept it");
+        assert!(known_signature(&basic_tcp()));
+        assert_eq!(scan(&bytes), (Vec::new(), false));
+    }
+
+    #[test]
+    fn the_samples_are_distinct_and_named() {
+        let list = fixtures();
+        assert_eq!(list.len(), 4);
+        let mut names: Vec<&str> = list.iter().map(|fixture| fixture.file).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 4, "one file per sample");
+        assert!(list.iter().all(|fixture| !fixture.bytes.is_empty()));
+        assert_eq!(empty().len(), 24, "a container with no records");
+        assert_eq!(scan(&empty()), (Vec::new(), false));
+    }
+
+    /// The container signature, read the way the file writes it: little-endian.
+    fn magic(bytes: &[u8]) -> Option<u32> {
+        let head: [u8; 4] = bytes.get(..4)?.try_into().ok()?;
+        Some(u32::from_le_bytes(head))
+    }
+}

@@ -1,0 +1,291 @@
+//! Asynchronous analyses: `flow_analyze` and `session_analyze` run here, and
+//! `task_get_status` and `task_cancel` read and stop them.
+//!
+//! The service only hands a task body to the registry; the registry owns the
+//! state machine and the cancellation token. Because the body passes that token
+//! to the engine port, cancelling a task is what makes the engine's child
+//! process be terminated and reaped rather than abandoned.
+use crate::execution::registry::{TaskRegistry, TaskReport, TaskResult};
+use crate::services::flow::{FlowAnalysis, FlowService};
+use crate::services::session::{SessionAnalysis, SessionService};
+use pcap_contracts::{FlowRequest, SessionRequest};
+use pcap_ports::AnalysisError;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Accepted work, as a client sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskAccepted {
+    pub task_id: String,
+}
+
+/// Lifecycle of the long-running analyses.
+pub struct TaskService {
+    registry: Arc<TaskRegistry>,
+    flows: Arc<FlowService>,
+    sessions: Arc<SessionService>,
+}
+
+impl TaskService {
+    pub fn new(
+        registry: Arc<TaskRegistry>,
+        flows: Arc<FlowService>,
+        sessions: Arc<SessionService>,
+    ) -> Self {
+        Self {
+            registry,
+            flows,
+            sessions,
+        }
+    }
+
+    pub fn registry(&self) -> &Arc<TaskRegistry> {
+        &self.registry
+    }
+
+    /// Accepts a flow analysis and starts it.
+    pub fn start_flows(&self, request: FlowRequest) -> Result<TaskAccepted, AnalysisError> {
+        let flows = Arc::clone(&self.flows);
+        let task_id = self.registry.start(move |cancel, progress| async move {
+            let analysis = flows.run(&request, cancel, Some(&progress)).await?;
+            Ok(analysis.completion())
+        })?;
+        Ok(TaskAccepted { task_id })
+    }
+
+    /// Accepts a TCP session analysis and starts it.
+    pub fn start_sessions(&self, request: SessionRequest) -> Result<TaskAccepted, AnalysisError> {
+        let sessions = Arc::clone(&self.sessions);
+        let task_id = self.registry.start(move |cancel, progress| async move {
+            let analysis = sessions.run(&request, cancel, Some(&progress)).await?;
+            Ok(analysis.completion())
+        })?;
+        Ok(TaskAccepted { task_id })
+    }
+
+    /// Current state of one task, collecting its result once the body is done.
+    pub async fn status(&self, task_id: &str) -> Result<TaskReport, AnalysisError> {
+        self.registry.report(task_id).await
+    }
+
+    /// Requests cancellation and waits for the task to stop its own work.
+    pub async fn cancel(&self, task_id: &str) -> Result<TaskReport, AnalysisError> {
+        self.registry.cancel(task_id).await
+    }
+
+    /// Ids of every tracked task, oldest first.
+    pub fn task_ids(&self) -> Result<Vec<String>, AnalysisError> {
+        self.registry.task_ids()
+    }
+
+    /// Cancels every active task and waits for it, so a shutdown leaves no
+    /// engine process behind.
+    pub async fn shutdown(&self, grace: Duration) -> Result<usize, AnalysisError> {
+        self.registry.shutdown(grace).await
+    }
+}
+
+/// Flow rows of a finished task, used by the protocol layer to page a result.
+pub fn flows_of(report: &TaskReport) -> Option<Arc<FlowAnalysis>> {
+    match report.result.as_ref() {
+        Some(TaskResult::Flows(analysis)) => Some(Arc::clone(analysis)),
+        _ => None,
+    }
+}
+
+/// Session rows of a finished task.
+pub fn sessions_of(report: &TaskReport) -> Option<Arc<SessionAnalysis>> {
+    match report.result.as_ref() {
+        Some(TaskResult::Sessions(analysis)) => Some(Arc::clone(analysis)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::support::{record_between, FakeAnalyzer};
+    use pcap_domain::{Endpoint, PacketCount, TaskStatus, TerminationReason};
+    use pcap_ports::PacketAnalyzer;
+    use tokio_util::sync::CancellationToken;
+
+    fn flow_record(index: u64) -> pcap_domain::PacketRecord {
+        record_between(
+            index,
+            Endpoint::network("10.0.0.1", Some(1234)),
+            Endpoint::network("10.0.0.2", Some(443)),
+            "frame:eth:ip:tcp",
+            100,
+            1_700_000_000_000_000 + i64::try_from(index).unwrap_or_default(),
+        )
+    }
+
+    fn service(analyzer: Arc<dyn PacketAnalyzer>) -> TaskService {
+        TaskService::new(
+            Arc::new(TaskRegistry::new()),
+            Arc::new(FlowService::new(analyzer.clone())),
+            Arc::new(SessionService::new(analyzer)),
+        )
+    }
+
+    fn flow_request() -> FlowRequest {
+        FlowRequest::new("captures/a.pcap")
+    }
+
+    /// Reading a status never waits for a running task, so a test that wants the
+    /// finished state lets the runtime run the body first.
+    async fn settled(service: &TaskService, id: &str) -> TaskReport {
+        for _ in 0..100 {
+            let report = service.status(id).await.expect("report");
+            if !report.is_active() {
+                return report;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the task never finished");
+    }
+
+    #[tokio::test]
+    async fn an_accepted_flow_task_reports_its_result_when_it_ends() {
+        let records: Vec<pcap_domain::PacketRecord> = (1..=3).map(flow_record).collect();
+        let analyzer: Arc<dyn PacketAnalyzer> = Arc::new(FakeAnalyzer::records(records));
+        let service = service(analyzer);
+        let accepted = service.start_flows(flow_request()).expect("accepted");
+        assert_eq!(accepted.task_id, "task-0001");
+        let report = settled(&service, &accepted.task_id).await;
+        assert_eq!(report.status, TaskStatus::Completed);
+        assert_eq!(report.termination, TerminationReason::Exhausted);
+        let flows = flows_of(&report).expect("a flow result");
+        assert_eq!(flows.flows.len(), 1, "one bidirectional pair");
+        assert_eq!(flows.result.records_processed, PacketCount(3));
+        assert!(
+            sessions_of(&report).is_none(),
+            "the task ran a flow analysis"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_task_cancels_the_engine_and_keeps_the_records_read() {
+        let analyzer: Arc<dyn PacketAnalyzer> = Arc::new(FakeAnalyzer::waiting_for_cancel(vec![
+            Ok(flow_record(1)),
+            Ok(flow_record(2)),
+        ]));
+        let service = service(analyzer);
+        let accepted = service.start_flows(flow_request()).expect("accepted");
+        let report = service.cancel(&accepted.task_id).await.expect("cancelled");
+        assert_eq!(report.status, TaskStatus::Cancelled, "{}", report.status);
+        assert_eq!(report.termination, TerminationReason::Cancelled);
+        let flows = flows_of(&report).expect("a partial result survives");
+        assert_eq!(flows.result.records_processed, PacketCount(2));
+        assert_eq!(flows.flows.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_task_stores_its_own_result_kind() {
+        let analyzer: Arc<dyn PacketAnalyzer> =
+            Arc::new(FakeAnalyzer::records(vec![flow_record(1)]));
+        let service = service(analyzer);
+        let accepted = service
+            .start_sessions(SessionRequest::new("captures/a.pcap"))
+            .expect("accepted");
+        let report = settled(&service, &accepted.task_id).await;
+        let sessions = sessions_of(&report).expect("a session result");
+        assert_eq!(sessions.sessions.len(), 1);
+        assert!(flows_of(&report).is_none());
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_scope_fails_the_task_instead_of_passing_it_off() {
+        let analyzer: Arc<dyn PacketAnalyzer> = Arc::new(FakeAnalyzer::failing(
+            AnalysisError::CaptureNotFound("no such file".into()),
+        ));
+        let service = service(analyzer);
+        let accepted = service.start_flows(flow_request()).expect("accepted");
+        let report = settled(&service, &accepted.task_id).await;
+        assert_eq!(report.status, TaskStatus::Failed);
+        assert!(
+            report.result.is_none(),
+            "a failed task has no usable result"
+        );
+        assert_eq!(
+            report.error.as_deref(),
+            Some("capture not found: no such file")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_invalid_request_is_refused_inside_the_task() {
+        let analyzer: Arc<dyn PacketAnalyzer> = Arc::new(FakeAnalyzer::records(vec![]));
+        let service = service(analyzer);
+        let accepted = service
+            .start_flows(flow_request().with_filter(Some("x".repeat(2_100))))
+            .expect("accepted");
+        let report = settled(&service, &accepted.task_id).await;
+        assert_eq!(report.status, TaskStatus::Failed);
+        assert!(report
+            .error
+            .as_deref()
+            .is_some_and(|note| note.contains("display filter")));
+    }
+
+    #[tokio::test]
+    async fn unknown_tasks_are_reported_and_cancelling_twice_is_refused() {
+        let analyzer: Arc<dyn PacketAnalyzer> = Arc::new(FakeAnalyzer::records(vec![]));
+        let service = service(analyzer);
+        let error = service.status("task-9999").await.expect_err("no such task");
+        assert!(matches!(error, AnalysisError::TaskNotFound));
+        let accepted = service.start_flows(flow_request()).expect("accepted");
+        let _ = service.cancel(&accepted.task_id).await.expect("cancelled");
+        let error = service
+            .cancel(&accepted.task_id)
+            .await
+            .expect_err("already terminal");
+        assert!(
+            matches!(error, AnalysisError::TaskNotCancellable(_)),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_every_active_task() {
+        let analyzer: Arc<dyn PacketAnalyzer> =
+            Arc::new(FakeAnalyzer::waiting_for_cancel(vec![Ok(flow_record(1))]));
+        let service = service(analyzer);
+        let first = service.start_flows(flow_request()).expect("accepted");
+        let second = service
+            .start_sessions(SessionRequest::new("captures/a.pcap"))
+            .expect("accepted");
+        assert_eq!(service.task_ids().expect("ids").len(), 2);
+        let stopped = service
+            .shutdown(Duration::from_millis(500))
+            .await
+            .expect("shutdown");
+        assert_eq!(stopped, 2);
+        for id in [first.task_id, second.task_id] {
+            let report = service.status(&id).await.expect("report");
+            assert_eq!(report.status, TaskStatus::Cancelled, "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_task_hands_its_token_to_the_engine() {
+        let token = CancellationToken::new();
+        let recorder = crate::support::Recording::default();
+        let analyzer: Arc<dyn PacketAnalyzer> = Arc::new(
+            FakeAnalyzer::waiting_for_cancel(vec![Ok(flow_record(1))])
+                .with_recording(recorder.clone()),
+        );
+        let service = service(analyzer);
+        let accepted = service.start_flows(flow_request()).expect("accepted");
+        let report = service.cancel(&accepted.task_id).await.expect("cancelled");
+        assert_eq!(report.status, TaskStatus::Cancelled);
+        assert!(
+            recorder
+                .tokens()
+                .first()
+                .is_some_and(|issued| issued.is_cancelled()),
+            "the engine received the task's own token"
+        );
+        token.cancel();
+    }
+}

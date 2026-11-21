@@ -1,0 +1,38 @@
+//! Use case orchestration.
+//!
+//! Each question a client can ask has one service ([`services`]), each long
+//! running answer has one lifecycle owner ([`execution`]), and the vocabulary
+//! shared by them is in [`error`]. The layer depends on ports only: it never
+//! names an engine, a file format or a wire protocol, and it never returns a
+//! serialized value, so the same services serve any transport.
+//!
+//! Reading is always streaming and always honest. A use case consumes records
+//! as the engine produces them, folds them into a bounded accumulator and
+//! reports the coverage it measured: how many records were read, how many
+//! failed to decode and why the reading stopped.
+pub mod error;
+pub mod execution;
+pub mod services;
+
+pub use error::{domain_error, from_domain};
+pub use execution::registry::{
+    ProgressReporter, TaskCompletion, TaskOutcome, TaskRegistry, TaskReport, TaskResult,
+    DEFAULT_CANCEL_GRACE, DEFAULT_MAX_TASKS,
+};
+pub use execution::scan::{is_record_defect, scan, stop_reason, ScanReport};
+pub use services::capture::{CaptureFacts, CaptureService};
+pub use services::flow::{FlowAnalysis, FlowService};
+pub use services::packet::{PacketPage, PacketService};
+pub use services::session::{SessionAnalysis, SessionBreakdown, SessionService};
+pub use services::statistics::{StatisticsService, TrafficStatistics};
+pub use services::task::{flows_of, sessions_of, TaskAccepted, TaskService};
+pub use services::{
+    AggregateLimits, RequestScope, DEFAULT_RECORD_BUDGET, MAX_FILTER_BYTES, MAX_OFFSET,
+    MAX_PAGE_WINDOW,
+};
+
+// Not every fixture is used by every test target, and the fakes are written to
+// be read as a description of the ports rather than as a minimal stub set.
+#[cfg(test)]
+#[allow(dead_code)]
+mod support;
