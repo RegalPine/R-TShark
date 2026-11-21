@@ -363,6 +363,7 @@ impl CaptureMetadataReader for FakeReader {
             file_name,
             file_size: ByteCount(4_096),
             format: CaptureFormat::PcapNg,
+            content_hash: None,
         })
     }
 }

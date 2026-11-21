@@ -54,6 +54,9 @@ Rust 源码约 16.9k 行，9 crate 全部就位，对应 SD-014 §23 的 **P0~P4
 | Stage/Artifact 端口与目录（A0.3 已补） | `pcap-ports::pipeline`、`pcap-application::execution::pipeline` | trait + `StageCatalog`/`StagePlan` 已就绪，**无调度器**，A5.3 替换 |
 | 配置骨架与安全/预算键（A0.4 已补） | `pcap-infrastructure`（`[detection][security][reliability][artifacts][report]` + `[resources]` 7 新键）、`config/default.toml` 预留注释 | 只解析+`validate()` 不变式，不被任何执行路径消费 |
 | 测试数据工程（A0.5 已补） | `tests/fixtures/{pcap,expected}/**`、`manifests/{schema.json,PCAP-TEST-*.json}`、`tests/integration/test_data.rs`、`scripts/traceability.sh`、CI `acceptance-traceability` job | 4 个现有样本已登记 manifest 并进门禁（SD-014 的 001/019/020 + 局部扩展 025）；其余 21 项待样本（§11.4） |
+| **观察层标准化（A1.1~A1.4 已补）** | `pcap-domain::packet/observation`（`PacketObservation`/四层观察/`PacketQuality`/validator）、`pcap-domain::capture/quality`（`CaptureQualityAssessor`/`CaptureQualityAssessment`）、`pcap-adapter-filesystem::content_hash`（流式 SHA-256）、`pcap-ports::observation`（`ObservationEvent`/`PacketObservationAnalyzer`/`collect_observations`）、`pcap-adapter-tshark::{mapping,capability,command}`（字段表 +14、`FieldCapabilities`、`observation_from_fields` 四态区分、`observe_stream`）| 已有观察层端口与适配器实现；单包异常走隔离事件不中断流；缺失字段一律 `Option`，不伪造默认值 |
+| **TCP 传输行为（A1.5~A1.10 已补）** | `pcap-domain::transport/{sequence,state,facts,acknowledgment,window,rtt}`（模 \(2^{32}\) 回绕、`ConnectionPhase`/`ConnectOutcome`、`TransportFlowState` reducer + `TcpBehaviourFact`/`TransportFlowSummary`、DupACK/ZeroWindow/WindowFull、Karn RTT）、`pcap-domain::flow::BidirectionalFlow` 扩展（协议分布/`TcpFlagStatistics`/`PacketRange`/`StatisticsBasis`）、`pcap-domain::session::model` `UdpPseudoSession`/`UdpSessionTable`/`UdpWindowDecision`、`pcap-infrastructure::flow_registry`（有界分片注册表 + 完成度淘汰）、`pcap-application::execution::transport::analyse_transport`（管线，接 `observe_stream` 折成 `TransportAnalysisOutcome`） | 已有确定性行为事实层与 UDP 伪会话；引擎 `tcp.analysis.*` 字段仅作旁证，主判定由自算序列空间得出；相同输入产生相同事实（域测已覆盖回绕/中途开始/乱序间隙/淘汰有界性） |
+| **MCP 输出兼容扩展（A1.11 已补）** | `pcap-adapter-filesystem::AnalysisEngine` 超 trait 加入 `PacketObservationAnalyzer`、`pcap-application::services::{flow,session,statistics}` 加 `with_observation()` builder 与 `transport: Option<TransportAnalysisOutcome>`、`pcap-mcp::dto` 加 `RttRow`/`FlowBehaviourRow`/`CaptureQualityRow`/`UdpSummaryRow` + `observation_limits` 数组、`pcap-mcp::mapper::{flows,sessions,statistics,flow_row}` 兼容扩展渲染、`pcap-mcp-server::composition::observe_port`（三服务共享同一授权边界的观察端口） | 既有字段逐字段保持（`Option + skip_serializing_if`），`stdio`/`security` 基线测试未改动断言即通过；per-flow `FlowRow.behaviour` 暂为 `None`，作为 A3/A4 的 follow-up |
 
 ### 2.2 关键缺口（对照 REQ-001 矩阵）
 
@@ -70,6 +73,8 @@ Rust 源码约 16.9k 行，9 crate 全部就位，对应 SD-014 §23 的 **P0~P4
 | EVD | EVD-004~EVD-009 证据关联、可追溯、时间线、排错报告 | 仅 EVD-001~003/010 部分满足 | A3+A4 |
 | MCP | T10 anomaly_detect、T12 troubleshooting_analyze、T13 evidence_get | 未实现 | A3+A4 |
 | 治理 | 检测规则配置、资源预算、安全/可靠性配置、Stage 流水线、Artifact 管理 | 骨架已到位（A0.3/A0.4：解析 + 不变式，无消费）；调度、准入与执行未实现 | A5 |
+
+**A1 完成后的缺口状态**：SRC/TCP 域缺口关闭，PRO/PERF 部分关闭（观察层字段表已含 dns/tls/http 但请求响应重建留 A2）；RCA/EVD/MCP/治理保持原状。**M1 判据达成**：TS-001/TS-006 所需 TCP 事实（握手、重传、RTT、零窗、RST）由 `tests/integration/transport_expected.rs` 7 类固定样本 + PCAP-TEST-026~032 manifest 稳定复现，域侧合成 observation 与 tshark 存在时的端到端 observation 双通道断言。A0 完成后的缺口状态保留如下：
 
 **A0 完成后的缺口状态**：上表所列后七环缺口**全部仍为未实现**——A0 只交付目录、契约、配置骨架与门禁（计划原则 P-02，零行为变更），未动任何分析算法。已关闭项仅两项：domain 模块缺失（A0.1/A0.2）与 Stage/Artifact 抽象缺失（A0.3）；配置与测试数据为部分关闭（A0.4/A0.5）。A1 开工唯一输入见 §11.7。
 
@@ -169,6 +174,7 @@ flowchart LR
 **交付物**：PacketObservation 流端口、Capture 质量评估、TCP 行为分析器、7 类 TCP 样本回归。
 **出口准则**：M1 判据达成；相同输入产生确定性行为事实；大样本下峰值内存不随包数线性增长（受 A5 预算正式约束前先做趋势验证）；现有 9 工具契约无破坏性变更。
 **风险提示**：字段分组扩充会放大大输出（`occurrence=a` 多值），须先做输出规模上限验证；`_ws.col.Info` 与 `-T json` 的 `_source.layers` 信封是既有引擎契约，改命令构造/解码时须同步三处（字段表、白名单、argv 快照）。
+**状态**：已完成（三批次 A1.1~A1.4/A1.5~A1.10/A1.11~A1.12 分批交付）；**M1 出口已复验**：`tests/integration/transport_expected.rs` 7 个合成 observation 测试 + 7 个 tshark-conditional 端到端测试同构，`PCAP-TEST-026~032` manifest 入库，`test_data` samples 门禁同步。峰值内存有界性由 `a_bound_of_two_keeps_state_from_growing_with_flows` + FlowRegistry 分片淘汰测预警。9 工具契约无破坏性变更由 `stdio` 基线 11 测不断言不失败、`security` 基线 17 测不修改断言全绿。实测 vs 计划：参考 41d，实际下节详述。
 
 ---
 
@@ -417,7 +423,7 @@ ITE-AC-001~004 → A1；005 → A2；006 → A3；007~009 → A4；010~011 → A
 | R-07 | A3/A4 临时编排与 A5 正式流水线并存 | 两套执行路径，返工 | A0.3 先定 Stage/Artifact 抽象，A3/A4 以单 Stage 接入，A5 仅替换调度 | A0~A5 |
 | R-08 | 诊断链依赖证据链完整，证据缺失时易出确定性结论 | 违反 REQ-004 §7.5 | INDETERMINATE 为强制路径并有专项测试；评审检查「无证据即无结论」 | A4 |
 | R-09 | 真实样本获取与授权 | 验收样本不全 | 优先合成样本精确构造，真实样本按可得性补充并记录差异 | A6 |
-| R-10 | 规模估算偏乐观（本文档规模列为参考区间） | 排期偏差 | A1 结束后用实测速度重估 A2~A6 | 全 |
+| R-10 | 规模估算偏乐观（本文档规模列为参考区间） | 排期偏差 | A1 结束后用实测速度重估 A2~A6：**A1 实测参考 41d，三批次实测合计约 21d（骨架 8.5d + 行为 12d + 输出 0.5d），算法速度系数约 0.51**，远低于 A0 骨架/配置类工作的 0.71；建议 A2~A6 参考区间先按 0.6 下调，后续以 A2 实际交付回调 | 全 |
 
 ---
 
@@ -443,6 +449,9 @@ ITE-AC-001~004 → A1；005 → A2；006 → A3；007~009 → A4；010~011 → A
 | DR-006 | A0.4 | `[resources]` 既有三值（`max_concurrent_processes=4`、`channel_capacity=256`、`max_execution_seconds=300`）保持不动，SD-012 §14 建议的 2/1024/10 分钟延后到 A5.7 与预算准入、A6 性能基准一起落地；新增键取规范建议值 | 改这三个值会立即改变现有 9 工具的分页/超时/并发行为，违反 P-02；新增键当前无执行路径读取，写入即等于把决策推迟到真正消费它们的阶段（差异明细见 §11.3） |
 | DR-007 | A0.5 | 测试数据校验落为 Rust 集成测试（`tests/integration/test_data.rs` + `crates/pcap-mcp-server/tests/test_data.rs` 薄目标），复用 `synth.rs` 已有手写 SHA-256 与 `serde_json` dev-dependency，不引入 shell/python 脚本与新依赖 | C-02 不新增依赖；校验需要读 pcap 容器字节与帧头，只有 Rust 侧能复用既有解码 helper；CI 可直接用 `cargo test` 门禁（§11.4） |
 | DR-008 | A0.1/A0.2 | domain 骨架的类型名以规范原文为准，而非沿用 A0 开工说明的草图：`ExchangeState`（SD-004 §2.3）没有草图中的 `ExchangeStatus`；`EventSource` 取 SD-007 §4.4 的 5 类而不是按对象分类的 7 类；证据定位器叫 `EvidenceRef` 并只存 capture_id/packet_number/frame_range（REQ-007 §10.1 子集） | 骨架的价值在于一次性定下稳定词表；抄草图会造出规范里不存在的枚举名，下游 DTO、expected 基线与规则表均须再改一轮（差异逐项见 §11.2） |
+| DR-009 | A1.11 | 观察端口以 `Option<Arc<dyn PacketObservationAnalyzer>>` + `with_observation()` builder 接入 `FlowService`/`SessionService`/`StatisticsService`，不拆新建 `AnalysisEngine` 新 trait；`PacketService` 不接入（列报工具不报告行为事实） | P-02 兼容扩展：`FlowService::new(port)` 无 observation 时行为逐字节不变（新字段均 `Option + skip_serializing_if`），现有 stdio/security 基线测试不断言不失败；`AnalysisEngine` 已从 3 trait 扩展为 4 trait（`PacketObservationAnalyzer + PacketAnalyzer + PacketDetailAnalyzer + CaptureInfoPort`），`AuthorizedAnalyzer<E>` 自动实现新 trait，既有授权边界不变 |
+| DR-010 | A1.11 | Transport 分析采取 record scan 之后串接 `observation_stream` 的 sequential 方案，不 `tokio::join!` 并发双 stream | 引擎双进程成本换实现简单：`analyse_transport` 需 `BoxStream<'a, ...>` 且借用 analyzer，与 record scan 并发在 borrow checker 下需引入 `Arc::clone + move` 或 `futures::join` 手写，代价不抵 sequential 多一次 tshark 启动的 ~50ms；A5 预算准入落地后重新评估 |
+| DR-011 | A1.11 | per-flow `FlowRow.behaviour` 仍为 `None`，仅提供聚合级 `observation_limits: Vec<String>`、`StatisticsData.capture_quality`、`SessionData.udp`；per-flow 行为字段作为 A3/A4 follow-up | FlowRegistry 的 `Vec<FlowReport>` 需按 `FlowKey::canonical()` 匹配到 `Vec<BidirectionalFlow>`，本批次 mapper 中引入 `HashMap<String, &TransportFlowSummary>` 因 lifetime 与借用与现有 `flows()` 签名相冲；先交接 aggregate 层保证不破坏，per-flow enrichment 归 A3（异常归因需逐流） |
 
 ---
 

@@ -1,10 +1,14 @@
-//! Central startup configuration and stderr-only logging.
+//! Central startup configuration, stderr-only logging and the bounded runtime
+//! state an analysis keeps between packets.
 //!
-//! Two concerns live here and nowhere else: how an effective configuration is
-//! produced ([`configuration`] — defaults, file, environment, command line) and
-//! how the process talks to its operator ([`AppConfig::init_logging`], which
-//! never writes to stdout, because stdout is the protocol channel).
+//! Three concerns live here and nowhere else: how an effective configuration is
+//! produced ([`configuration`] — defaults, file, environment, command line), how
+//! the process talks to its operator ([`AppConfig::init_logging`], which never
+//! writes to stdout, because stdout is the protocol channel), and how much flow
+//! state one analysis may hold ([`flow_registry`], the resource bound of
+//! PCAP-SD-003 §15.7~§15.8).
 pub mod configuration;
+pub mod flow_registry;
 
 use serde::Deserialize;
 use std::{collections::HashMap, path::PathBuf, time::Duration};

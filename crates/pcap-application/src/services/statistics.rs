@@ -6,13 +6,16 @@
 //! row whose totals keep the whole-scope figures exact.
 use crate::execution::registry::ProgressReporter;
 use crate::execution::scan::scan;
-use crate::services::{record_stream, AggregateLimits, RequestScope};
+use crate::execution::transport::{
+    analyse_transport, TransportAnalysisConfig, TransportAnalysisOutcome,
+};
+use crate::services::{observation_stream, record_stream, AggregateLimits, RequestScope};
 use pcap_contracts::StatisticsRequest;
 use pcap_domain::{
     AnalysisResult, ByteCount, CategoryTotals, PacketRecord, RankedCategory, RankedCounter,
     StatisticsGrouping, Timestamp,
 };
-use pcap_ports::{AnalysisError, PacketAnalyzer};
+use pcap_ports::{AnalysisError, PacketAnalyzer, PacketObservationAnalyzer};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -35,6 +38,10 @@ pub struct TrafficStatistics {
     pub last_timestamp: Timestamp,
     /// Categories tracked while reading, including those not reported.
     pub tracked_categories: usize,
+    /// Capture quality and transport facts measured through the observation
+    /// port; absent when the deployment did not wire one, in which case the
+    /// statistics report keeps its pre-A1.11 shape exactly.
+    pub transport: Option<TransportAnalysisOutcome>,
 }
 
 impl TrafficStatistics {
@@ -124,6 +131,7 @@ impl StatisticsAccumulator {
             first_timestamp: self.first_seen,
             last_timestamp: self.last_seen,
             tracked_categories,
+            transport: None,
         }
     }
 }
@@ -131,6 +139,7 @@ impl StatisticsAccumulator {
 /// Statistics use case over the packet port.
 pub struct StatisticsService {
     analyzer: Arc<dyn PacketAnalyzer>,
+    observation: Option<Arc<dyn PacketObservationAnalyzer>>,
     limits: AggregateLimits,
 }
 
@@ -138,8 +147,17 @@ impl StatisticsService {
     pub fn new(analyzer: Arc<dyn PacketAnalyzer>) -> Self {
         Self {
             analyzer,
+            observation: None,
             limits: AggregateLimits::default(),
         }
+    }
+
+    /// Adds the observation port the transport pipeline reads through; without
+    /// it the statistics report keeps the pre-A1.11 byte-for-byte shape.
+    #[must_use]
+    pub fn with_observation(mut self, observation: Arc<dyn PacketObservationAnalyzer>) -> Self {
+        self.observation = Some(observation);
+        self
     }
 
     pub fn with_limits(mut self, limits: AggregateLimits) -> Self {
@@ -180,13 +198,29 @@ impl StatisticsService {
             &scope.source,
             filter.clone(),
             Some(budget.saturating_add(1)),
-            cancel,
+            cancel.clone(),
         );
         let report = scan(stream, Some(budget), progress, |record| {
             accumulator.observe(record)
         })
         .await?;
-        Ok(accumulator.report(report.result(scope.scope(filter.as_deref(), Some(budget)))))
+        let transport = match self.observation.as_ref() {
+            Some(port) => {
+                let events = observation_stream(
+                    port.as_ref(),
+                    &scope.source,
+                    filter.clone(),
+                    Some(budget.saturating_add(1)),
+                    cancel,
+                );
+                Some(analyse_transport(events, TransportAnalysisConfig::default()).await)
+            }
+            None => None,
+        };
+        let mut stats =
+            accumulator.report(report.result(scope.scope(filter.as_deref(), Some(budget))));
+        stats.transport = transport;
+        Ok(stats)
     }
 }
 

@@ -15,6 +15,7 @@ use pcap_infrastructure::AppConfig;
 use pcap_mcp::{Bounds, Handlers, PcapMcp, Services};
 use pcap_ports::{
     AnalysisError, CaptureInfoPort, CaptureMetadataReader, PacketAnalyzer, PacketDetailAnalyzer,
+    PacketObservationAnalyzer,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,9 +56,25 @@ pub async fn build(config: &AppConfig) -> Result<Application, CompositionError> 
     let packets = Arc::new(
         PacketService::new(summary_port(&analyzer), detail_port(&analyzer)).with_limits(limits),
     );
-    let statistics = Arc::new(StatisticsService::new(summary_port(&analyzer)).with_limits(limits));
-    let sessions = Arc::new(SessionService::new(summary_port(&analyzer)).with_limits(limits));
-    let flows = Arc::new(FlowService::new(summary_port(&analyzer)).with_limits(limits));
+    // Statistics, sessions and flows additionally consult the observation port
+    // so the transport-behaviour section (PCAP-PLAN-001 §4-A1.11) can be filled
+    // from the same authorized engine. PacketService deliberately stays without
+    // it: the packet-listing tools do not report behaviour.
+    let statistics = Arc::new(
+        StatisticsService::new(summary_port(&analyzer))
+            .with_observation(observe_port(&analyzer))
+            .with_limits(limits),
+    );
+    let sessions = Arc::new(
+        SessionService::new(summary_port(&analyzer))
+            .with_observation(observe_port(&analyzer))
+            .with_limits(limits),
+    );
+    let flows = Arc::new(
+        FlowService::new(summary_port(&analyzer))
+            .with_observation(observe_port(&analyzer))
+            .with_limits(limits),
+    );
     let captures = Arc::new(CaptureService::new(metadata).with_info_port(info_port(&analyzer)));
     let tasks = Arc::new(TaskService::new(
         Arc::new(TaskRegistry::with_limits(
@@ -98,6 +115,15 @@ fn detail_port(engine: &Arc<AuthorizedAnalyzer<TsharkAdapter>>) -> Arc<dyn Packe
 
 /// Shares the authorized engine as the measured capture-facts port.
 fn info_port(engine: &Arc<AuthorizedAnalyzer<TsharkAdapter>>) -> Arc<dyn CaptureInfoPort> {
+    Arc::clone(engine) as _
+}
+
+/// Shares the authorized engine as the packet-observation streaming port used
+/// by the transport-behaviour pipeline. Same boundary as the summary port, so
+/// the observation stream enforces the same roots and budget (A1.11).
+fn observe_port(
+    engine: &Arc<AuthorizedAnalyzer<TsharkAdapter>>,
+) -> Arc<dyn PacketObservationAnalyzer> {
     Arc::clone(engine) as _
 }
 

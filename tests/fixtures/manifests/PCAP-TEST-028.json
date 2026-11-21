@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-028",
+  "file_name": "tcp-retransmission.pcap",
+  "category": "tcp",
+  "format": "PCAP",
+  "description": "One data segment offered twice from the same sequence number after an unacknowledged gap",
+  "source": "synthesized by tests/fixtures/synth.rs::retransmission, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "TCP"],
+  "expected_packets": 6,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": ["tcp-retransmission"],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "24adf30a7948f442041b15cbc79c5ae8645916800db3b05c5e275c018d143aa5",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "After a completed handshake the client offers a segment at sequence X, receives no acknowledgement, then re-offers the same bytes at sequence X once more before the server acknowledges. The second record must be reported as a retransmission by the A1.8 behaviour reducer using the self-computed sequence space; the engine `tcp.analysis.retransmission` field is captured only as corroboration. Local extension identifier continuing the PCAP-TEST-025 pattern. Cross-reference: sample.yaml document tcp-retransmission-001."
+}

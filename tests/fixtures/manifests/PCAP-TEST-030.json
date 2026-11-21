@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-030",
+  "file_name": "tcp-zero-window.pcap",
+  "category": "tcp",
+  "format": "PCAP",
+  "description": "The receiver advertises a zero window and then reopens it with a window update",
+  "source": "synthesized by tests/fixtures/synth.rs::zero_window, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "TCP"],
+  "expected_packets": 6,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": ["zero-window"],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "420bf32599cec047c7e85048036f789b7ff5de68a75a42878ffdbfd15960b59a",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "After the handshake the client offers one data segment; the server's acknowledgement carries tcp.window_size_value 0, closing the receive window entirely; a later packet reopens it to 32768. The A1.8 window reducer must observe the zero-window fact and the subsequent update, and the A1.9 RTT estimator must exclude samples inside the zero-window interval. Local extension identifier continuing the PCAP-TEST-025 pattern. Cross-reference: sample.yaml document tcp-zero-window-001."
+}

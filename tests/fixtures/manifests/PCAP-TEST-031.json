@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-031",
+  "file_name": "tcp-reset.pcap",
+  "category": "tcp",
+  "format": "PCAP",
+  "description": "A connection attempt the peer refuses outright with an RST",
+  "source": "synthesized by tests/fixtures/synth.rs::reset, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "TCP"],
+  "expected_packets": 2,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": ["connection-refused"],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "5b6f966667621d516a934a7e4b7c049716dd6dde8242473815c215a17d579c69",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "A SYN from the client, answered by an RST/ACK from the server. The A1.7 state machine must classify the attempt as refused (ResetObserved prior to establishment), distinct from the timeout classification PCAP-TEST-027 exercises. Local extension identifier continuing the PCAP-TEST-025 pattern. Cross-reference: sample.yaml document tcp-reset-001."
+}

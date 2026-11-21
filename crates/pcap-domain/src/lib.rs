@@ -36,17 +36,35 @@ pub mod transport;
 
 pub use anomaly::rule::{RuleGroup, RuleId, RuleIdError, RuleVersion};
 pub use anomaly::severity::{InvalidSeverity, Severity};
-pub use capture::model::{CaptureFormat, CaptureResource, CaptureSource};
+pub use capture::model::{
+    CaptureFormat, CaptureResource, CaptureSource, ContentHash, HashAlgorithm,
+};
+pub use capture::quality::{
+    CaptureQualityAssessment, CaptureQualityAssessor, ObservationDirectionality,
+};
 pub use diagnosis::confidence::{ConfidenceLevel, ValidationStatus};
 pub use error::DomainError;
 pub use evidence::reference::{
     EvidenceId, EvidenceQuality, EvidenceRef, EvidenceSourceRef, EvidenceType,
 };
 pub use exchange::model::{ExchangeId, ExchangeQuality, ExchangeState};
-pub use flow::model::{BidirectionalFlow, DirectionalComponent, FlowDirection, FlowKey};
-pub use flow::service::{direction_of, flow_key, protocol_label, rank_flows, UNKNOWN_PROTOCOL};
+pub use flow::model::{
+    BidirectionalFlow, ByteMeasure, DirectionalComponent, FlowDirection, FlowKey,
+    FlowLifecycleState, FlowObservation, FlowStatistics, FlowTerminationReason, PacketRange,
+    PayloadMeasure, ProtocolDistribution, StatisticsBasis, TcpBits, TcpFlagStatistics,
+    FLOW_STATISTICS_RULES, MAX_PROTOCOL_ENTRIES,
+};
+pub use flow::service::{
+    direction_of, flow_key, observation_flow_key, observation_protocol_label, protocol_label,
+    rank_flows, UNKNOWN_PROTOCOL,
+};
 pub use packet::model::{
     Endpoint, EndpointKind, PacketDetail, PacketNumber, PacketRecord, ProtocolField, ProtocolLayer,
+};
+pub use packet::observation::{
+    ApplicationObservation, FrameObservation, LinkObservation, NetworkObservation,
+    ObservationIssues, PacketObservation, PacketQuality, PacketTimestamp, TcpObservation,
+    TransportObservation, UdpObservation, BASE_PROTOCOLS,
 };
 pub use report::model::ReportSection;
 pub use result::model::{AnalysisResult, AnalysisScope};
@@ -55,9 +73,16 @@ pub use result::service::{
     ORIGINAL_BYTE_DEFINITION, OVERFLOW_CATEGORY, PACKET_DEFINITION,
 };
 pub use session::model::{
-    flags, HandshakeStatus, LifecycleStatus, TcpSessionKey, TcpSessionObservation,
+    flags, ApplicationSessionRegistration, HandshakeStatus, LifecycleStatus, TcpSessionKey,
+    TcpSessionObservation, TransportSessionRef, UdpBoundaryReason, UdpDatagram, UdpPseudoSession,
+    UdpSessionKey, UdpSessionPolicy, UdpSessionTable, UdpTableOutcome, UdpWindowDecision,
+    DEFAULT_UDP_IDLE_TIMEOUT_MICROS, MAX_UDP_PAIRS, MAX_UDP_WINDOWS_PER_PAIR,
 };
-pub use session::service::{is_tcp, observe as observe_session_record, session_of};
+pub use session::service::{
+    application_names, is_tcp, observe as observe_session_record, register_application_sessions,
+    session_of, transport_session_of, udp_datagram_of, udp_session_of, ApplicationSessionRegistry,
+    MAX_APPLICATION_SESSIONS,
+};
 pub use shared::value_objects::{
     ByteCount, CaptureResourceId, Completeness, DissectionStatus, PacketCount, PacketId,
     TerminationReason, Timestamp,
@@ -65,3 +90,21 @@ pub use shared::value_objects::{
 pub use task::model::{TaskProgress, TaskStatus};
 pub use task::pipeline::{ArtifactKind, ArtifactLifecycle, StageKind};
 pub use timeline::event::{EventSource, TimelineEventId, TimelineScope};
+pub use transport::acknowledgment::{
+    AckFact, AcknowledgementObservation, AcknowledgementTracker, DUPLICATE_ACK_THRESHOLD,
+};
+pub use transport::facts::{
+    observation_direction, EngineEvidence, TcpBehaviourFact, TransportFlowState,
+    TransportFlowSummary,
+};
+pub use transport::rtt::{RttEstimator, RttMeasurement, RttStatistics, SampleOutcome};
+pub use transport::sequence::{
+    seq_delta, seq_ge, seq_gt, seq_le, seq_lt, PayloadRanges, Placement, SequenceAnchor,
+    DEFAULT_RANGE_LIMIT, HALF_RING,
+};
+pub use transport::state::{
+    ConnectOutcome, ConnectionEvent, ConnectionFact, ConnectionPhase, ConnectionStateMachine,
+};
+pub use transport::window::{
+    elapsed_micros, WindowAdvertisement, WindowFact, WindowObserver, WINDOW_DEFINITION,
+};

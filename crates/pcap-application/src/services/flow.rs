@@ -7,13 +7,16 @@
 //! stays honest about not being exhaustive.
 use crate::execution::registry::{ProgressReporter, TaskCompletion, TaskResult};
 use crate::execution::scan::scan;
-use crate::services::{record_stream, AggregateLimits, RequestScope};
+use crate::execution::transport::{
+    analyse_transport, TransportAnalysisConfig, TransportAnalysisOutcome,
+};
+use crate::services::{observation_stream, record_stream, AggregateLimits, RequestScope};
 use pcap_contracts::{FlowRequest, GROUP_BY_FIVE_TUPLE};
 use pcap_domain::{
     flow_key, rank_flows, AnalysisResult, BidirectionalFlow, ByteCount, CategoryTotals,
     Completeness, FlowKey, PacketRecord, TaskProgress, TerminationReason,
 };
-use pcap_ports::{AnalysisError, PacketAnalyzer};
+use pcap_ports::{AnalysisError, PacketAnalyzer, PacketObservationAnalyzer};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -32,6 +35,10 @@ pub struct FlowAnalysis {
     pub unreported: CategoryTotals,
     /// Rows this analysis reports at most.
     pub top_n: usize,
+    /// Behaviour facts, connection lifecycle and capture quality measured
+    /// through the observation port, absent when the deployment disabled it
+    /// (PCAP-PLAN-001 §4-A1.11 compatible extension).
+    pub transport: Option<TransportAnalysisOutcome>,
 }
 
 impl FlowAnalysis {
@@ -47,6 +54,7 @@ impl FlowAnalysis {
             tracked_flows: 0,
             unreported: CategoryTotals::default(),
             top_n: 0,
+            transport: None,
         }
     }
 
@@ -155,6 +163,7 @@ impl FlowAccumulator {
             tracked_flows: tracked,
             unreported: self.unreported,
             top_n: self.top_n,
+            transport: None,
         }
     }
 }
@@ -162,6 +171,7 @@ impl FlowAccumulator {
 /// Flow use case over the packet port.
 pub struct FlowService {
     analyzer: Arc<dyn PacketAnalyzer>,
+    observation: Option<Arc<dyn PacketObservationAnalyzer>>,
     limits: AggregateLimits,
 }
 
@@ -169,8 +179,19 @@ impl FlowService {
     pub fn new(analyzer: Arc<dyn PacketAnalyzer>) -> Self {
         Self {
             analyzer,
+            observation: None,
             limits: AggregateLimits::default(),
         }
+    }
+
+    /// Adds the observation port the transport pipeline reads through.
+    /// Without it the analysis reports the same fields as before, so a
+    /// deployment that has not wired a tshark observation adapter stays
+    /// byte-for-byte compatible with the pre-A1.11 output.
+    #[must_use]
+    pub fn with_observation(mut self, observation: Arc<dyn PacketObservationAnalyzer>) -> Self {
+        self.observation = Some(observation);
+        self
     }
 
     pub fn with_limits(mut self, limits: AggregateLimits) -> Self {
@@ -210,16 +231,34 @@ impl FlowService {
             &scope.source,
             filter.clone(),
             Some(budget.saturating_add(1)),
-            cancel,
+            cancel.clone(),
         );
         let report = scan(stream, Some(budget), progress, |record| {
             accumulator.observe(record)
         })
         .await?;
+        // The transport pipeline reads the same scope through the observation
+        // port; when no port is configured the analysis behaves exactly as it
+        // did before A1.11 and reports the record-scan outcome alone.
+        let transport = match self.observation.as_ref() {
+            Some(port) => {
+                let events = observation_stream(
+                    port.as_ref(),
+                    &scope.source,
+                    filter.clone(),
+                    Some(budget.saturating_add(1)),
+                    cancel,
+                );
+                Some(analyse_transport(events, TransportAnalysisConfig::default()).await)
+            }
+            None => None,
+        };
         let result = report
             .result(scope.scope(filter.as_deref(), Some(budget)))
             .with_termination(accumulator.termination_for(report.termination));
-        Ok(accumulator.report(result))
+        let mut analysis = accumulator.report(result);
+        analysis.transport = transport;
+        Ok(analysis)
     }
 }
 
@@ -310,6 +349,10 @@ mod tests {
                 bytes: ByteCount(125),
                 first_seen: Timestamp::micros(1_700_000_000_000_000),
                 last_seen: Timestamp::micros(1_700_000_000_000_000),
+                // The record path never states a payload length, so the
+                // payload totals stay unmeasured rather than zero.
+                payload_bytes: None,
+                unique_payload_bytes: None,
             }
         );
         assert!(flow.is_bidirectional());
@@ -511,20 +554,23 @@ mod tests {
 
     #[test]
     fn ranked_pages_slice_without_losing_order() {
-        let flow = |bytes: u64| BidirectionalFlow {
-            key: FlowKey::observed(
-                Endpoint::network("10.0.0.1", Some(1)),
-                Endpoint::network("10.0.0.2", Some(2)),
-                "tcp",
-            )
-            .expect("distinct endpoints"),
-            a_to_b: DirectionalComponent {
+        let flow = |bytes: u64| {
+            let mut flow = BidirectionalFlow::new(
+                &FlowKey::observed(
+                    Endpoint::network("10.0.0.1", Some(1)),
+                    Endpoint::network("10.0.0.2", Some(2)),
+                    "tcp",
+                )
+                .expect("distinct endpoints"),
+            );
+            flow.a_to_b = DirectionalComponent {
                 packets: PacketCount(1),
                 bytes: ByteCount(bytes),
                 first_seen: Timestamp::micros(1),
                 last_seen: Timestamp::micros(1),
-            },
-            b_to_a: DirectionalComponent::empty(),
+                ..DirectionalComponent::empty()
+            };
+            flow
         };
         let flows = vec![flow(300), flow(200), flow(100)];
         let analysis = FlowAnalysis {
@@ -537,6 +583,7 @@ mod tests {
             tracked_flows: 3,
             unreported: CategoryTotals::default(),
             top_n: 3,
+            transport: None,
         };
         let (first, has_more) = analysis.page(0, 2);
         assert_eq!(first.len(), 2);

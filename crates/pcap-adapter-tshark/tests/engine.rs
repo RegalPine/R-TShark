@@ -11,10 +11,10 @@ mod synth;
 
 use futures::{StreamExt, TryStreamExt};
 use pcap_adapter_tshark::{OutputFormat, TsharkAdapter};
-use pcap_domain::CaptureSource;
+use pcap_domain::{CaptureSource, TransportObservation};
 use pcap_ports::{
     AnalysisError, AnalysisErrorKind, CaptureInfoPort, PacketAnalyzer, PacketDetailAnalyzer,
-    PacketStreamQuery,
+    PacketObservationAnalyzer, PacketStreamQuery,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -294,7 +294,7 @@ async fn a_real_engine_reads_the_committed_samples() {
     };
     let dir = temp_dir("real");
     let samples = synth::write_into(&dir);
-    assert_eq!(samples.len(), 4, "every committed sample was written");
+    assert_eq!(samples.len(), 11, "every committed sample was written");
     let adapter = TsharkAdapter::with_executable(&engine, Duration::from_secs(60));
 
     // §12.1 items 1 and 2: the executable runs and states a version.
@@ -388,5 +388,111 @@ async fn a_real_engine_reads_the_committed_samples() {
 
     // Items 9 and 10 were exercised by the scripted deadline and cancellation
     // tests above, which need no engine at all.
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// PCAP-PLAN-001 A1: the same engine, read through the observation pipeline.
+///
+/// The claim is deliberately narrow. A real engine must standardize the
+/// committed sample without quarantine, and the standardized facts must agree
+/// with the record stream that has always produced them.
+#[tokio::test]
+#[cfg(unix)]
+async fn a_real_engine_standardizes_the_committed_samples() {
+    let Some(engine) = installed_engine() else {
+        eprintln!(
+            "SKIP: no TShark found (set R_TSHARK_BINARY to run the observation tests of \
+             PCAP-PLAN-001 A1)"
+        );
+        return;
+    };
+    let dir = temp_dir("real-observe");
+    let samples = synth::write_into(&dir);
+    assert_eq!(samples.len(), 11, "every committed sample was written");
+    let adapter = TsharkAdapter::with_executable(&engine, Duration::from_secs(60));
+    // The banner and the field table are both consulted during verification.
+    adapter.verify().await.expect("a version banner");
+    let missing = adapter.missing_field_groups();
+    if !missing.is_empty() {
+        eprintln!("note: this engine does not describe the groups {missing:?}");
+    }
+    let basic = dir.join("tcp-basic.pcap");
+    let (observations, issues) = pcap_ports::collect_observations(adapter.observe_stream(
+        query(&basic).with_record_limit(Some(10)),
+        CancellationToken::new(),
+    ))
+    .await
+    .expect("the observation stream completes");
+    assert!(
+        issues.is_empty(),
+        "a complete sample must not be quarantined: {issues:?}"
+    );
+    assert_eq!(
+        observations
+            .iter()
+            .map(|observation| observation.packet_number)
+            .collect::<Vec<_>>(),
+        (1..=6u64).collect::<Vec<_>>(),
+        "every record keeps its own number"
+    );
+    assert_eq!(
+        observations[0].raw_protocols,
+        ["eth", "ip", "tcp"],
+        "the protocol stack is kept as the engine named it"
+    );
+    let network = observations[0]
+        .network
+        .as_ref()
+        .expect("an IPv4 sample has a network layer");
+    assert_eq!(network.source.to_string(), "10.0.0.1");
+    if !missing.contains(&"ipv4") {
+        assert_eq!(network.protocol_number, Some(6), "ip.proto names TCP");
+        assert!(
+            network.ttl_or_hop_limit.is_some(),
+            "a modern engine reports ip.ttl"
+        );
+    }
+    let TransportObservation::Tcp(tcp) = observations[0]
+        .transport
+        .as_ref()
+        .expect("a tcp sample has a transport layer")
+    else {
+        panic!("the sample is TCP");
+    };
+    assert_eq!(tcp.destination_port, 443);
+    if !missing.contains(&"tcp") {
+        assert_eq!(
+            tcp.flags.map(|flags| flags & 0x02),
+            Some(0x02),
+            "the first record opens the conversation with a SYN"
+        );
+        assert_eq!(tcp.payload_length, Some(0), "a SYN carries no payload");
+        assert!(
+            tcp.sequence_number.is_some(),
+            "the raw sequence number is observed, not derived"
+        );
+    }
+    // The two pipelines describe one packet, so they cannot disagree.
+    let records = pcap_ports::collect_records(adapter.summarize_stream(
+        query(&basic).with_record_limit(Some(10)),
+        CancellationToken::new(),
+    ))
+    .await
+    .expect("the same sample decodes as records");
+    assert_eq!(records.len(), observations.len());
+    for (record, observation) in records.iter().zip(observations.iter()) {
+        assert_eq!(record.number.get(), observation.packet_number);
+        assert_eq!(
+            observation
+                .timestamp
+                .expect("a real engine prints a timestamp")
+                .to_timestamp(),
+            record.timestamp
+        );
+        assert_eq!(
+            observation.frame.captured_length,
+            u32::try_from(record.captured_length.get()).expect("a frame fits a u32")
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

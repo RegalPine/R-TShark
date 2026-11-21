@@ -9,19 +9,20 @@
 mod capability;
 mod command;
 mod decode;
+mod mapping;
 mod process;
 
 pub use capability::TsharkCapability;
 pub use command::{OutputFormat, TsharkCommandSpec};
 pub use process::ProcessLimits;
 
-use crate::capability::probe;
+use crate::capability::{probe, probe_fields, FieldCapabilities};
 use crate::decode::RecordDecoder;
 use futures::{stream::BoxStream, StreamExt};
 use pcap_domain::{CaptureSource, PacketDetail, PacketRecord, Timestamp};
 use pcap_ports::{
-    AnalysisError, CaptureInfo, CaptureInfoPort, PacketAnalyzer, PacketDetailAnalyzer,
-    PacketStreamQuery,
+    AnalysisError, CaptureInfo, CaptureInfoPort, ObservationEvent, PacketAnalyzer,
+    PacketDetailAnalyzer, PacketObservationAnalyzer, PacketStreamQuery,
 };
 use std::{
     path::PathBuf,
@@ -47,6 +48,8 @@ struct EngineProfile {
     summary: OutputFormat,
     /// Format used when a scan is expected to walk a whole capture.
     traversal: OutputFormat,
+    /// Protocol groups the engine's own field table describes, once probed.
+    fields: Option<FieldCapabilities>,
 }
 
 /// Runs TShark as a supervised child process and streams typed records.
@@ -78,6 +81,7 @@ impl TsharkAdapter {
                 capability: None,
                 summary: OutputFormat::Fields,
                 traversal: OutputFormat::Fields,
+                fields: None,
             })),
         }
     }
@@ -166,17 +170,47 @@ impl TsharkAdapter {
     }
 
     /// Reads the engine's version banner once and settles on supported formats.
+    /// The field table is consulted in the same breath because the observation
+    /// pipeline needs it before it can decide which columns to request; an
+    /// engine that will not print a table keeps the full request rather than an
+    /// empty one.
     pub async fn verify(&self) -> Result<TsharkCapability, AnalysisError> {
         if let Some(capability) = self.locked().capability {
             return Ok(capability);
         }
         let capability = probe(&self.executable, self.limits.timeout).await?;
-        let profile = EngineProfile::blank(self.preferred).resolved(self.preferred, &capability);
+        let fields = probe_fields(&self.executable, self.limits.timeout)
+            .await
+            .ok();
+        let mut profile =
+            EngineProfile::blank(self.preferred).resolved(self.preferred, &capability);
+        profile.fields = fields;
         *self
             .profile
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = profile;
         Ok(capability)
+    }
+
+    /// Protocol groups the probed engine does not describe (§4.4). Empty while
+    /// no engine has been consulted, because an unknown engine is assumed
+    /// capable; batch A1 keeps the report inside the adapter.
+    pub fn missing_field_groups(&self) -> Vec<&'static str> {
+        self.locked()
+            .fields
+            .map_or(Vec::new(), FieldCapabilities::missing_groups)
+    }
+
+    /// Records which groups the engine's field table describes, without running
+    /// an engine, so the capability path stays testable on machines that have
+    /// no TShark installed.
+    #[cfg(test)]
+    fn set_field_capabilities(&self, fields: FieldCapabilities) {
+        let mut guard = self
+            .profile
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.fields = Some(fields);
     }
 
     /// Record cap handed to `-c`: the caller's own bound wins, otherwise the
@@ -201,6 +235,7 @@ impl EngineProfile {
             capability: None,
             summary: record_format,
             traversal: record_format,
+            fields: None,
         }
     }
 
@@ -262,6 +297,78 @@ impl PacketAnalyzer for TsharkAdapter {
             cancel,
             decoder,
         ) as BoxStream<'_, Result<PacketRecord, AnalysisError>>
+    }
+}
+
+impl PacketObservationAnalyzer for TsharkAdapter {
+    /// Streams standardized observations, reusing the supervised process, the
+    /// bounded channel and the cancellation semantics of the record stream and
+    /// replacing only the decoding step.
+    ///
+    /// The scan is always columnar: EK describes a packet block rather than one
+    /// row per requested field, so the standardized layers could not be keyed
+    /// on it. Single record failures surface as [`ObservationEvent::Issue`]
+    /// items; the stream itself still ends with a trailing `Err` only when the
+    /// engine is broken (PCAP-SD-002 §9.3).
+    fn observe_stream(
+        &self,
+        query: PacketStreamQuery,
+        cancel: CancellationToken,
+    ) -> BoxStream<'_, Result<ObservationEvent, AnalysisError>> {
+        let profile = self.locked();
+        let capability = profile
+            .fields
+            .unwrap_or_else(FieldCapabilities::assume_supported);
+        if capability.blocks_analysis() {
+            // Every observation is keyed on the frame number, so an engine
+            // without it cannot standardize anything (§4.4).
+            return futures::stream::once(async move {
+                Err(AnalysisError::Internal(
+                    "the engine does not describe frame.number, so records cannot be standardized"
+                        .into(),
+                ))
+            })
+            .boxed();
+        }
+        let specs: Vec<command::FieldSpec> = command::SUMMARY_FIELDS
+            .iter()
+            .copied()
+            .filter(|spec| capability.supports(spec.name))
+            .collect();
+        let spec = TsharkCommandSpec::observation(
+            &query.source.path,
+            self.record_budget(query.record_limit),
+            query.filter,
+            specs.clone(),
+        );
+        let args = match spec.build() {
+            Ok(args) => args,
+            Err(error) => return futures::stream::once(async move { Err(error) }).boxed(),
+        };
+        // One line can carry both the standardized record and the reasons it is
+        // incomplete, so the handler hands back a whole list which is then
+        // flattened into the event stream the caller sees.
+        let handler: process::LineHandler<Vec<ObservationEvent>> =
+            Box::new(move |line, _| Ok(Some(mapping::observation_from_fields(line, &specs))));
+        process::stream_items(
+            self.executable.clone().into_os_string(),
+            args,
+            self.limits,
+            self.slots.clone(),
+            cancel,
+            handler,
+        )
+        .flat_map(
+            |outcome| -> BoxStream<'static, Result<ObservationEvent, AnalysisError>> {
+                match outcome {
+                    Ok(events) => futures::stream::iter(events.into_iter().map(Ok)).boxed(),
+                    // An engine level problem still ends the stream with one
+                    // trailing error, exactly like the record stream (§9.3).
+                    Err(error) => futures::stream::once(async move { Err(error) }).boxed(),
+                }
+            },
+        )
+        .boxed()
     }
 }
 
@@ -360,8 +467,8 @@ mod tests {
     use super::*;
     use crate::process::terminate_and_reap;
     use futures::TryStreamExt;
-    use pcap_domain::PacketNumber;
-    use pcap_ports::AnalysisErrorKind;
+    use pcap_domain::{PacketNumber, PacketQuality};
+    use pcap_ports::{AnalysisErrorKind, IssueKind};
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::process::Stdio;
@@ -693,6 +800,228 @@ mod tests {
             (OutputFormat::Fields, OutputFormat::Fields),
             "an engine without EK stays on columns"
         );
+    }
+
+    /// Builds one `-T fields` row in the order of the adapter's field table.
+    fn engine_row(values: &[(&str, &str)]) -> String {
+        engine_row_in(command::SUMMARY_FIELDS, values)
+    }
+
+    /// Builds a row for a narrowed column list, which is what an engine that
+    /// lacks a protocol group actually prints.
+    fn engine_row_in(specs: &[command::FieldSpec], values: &[(&str, &str)]) -> String {
+        let mut cells = vec![String::new(); specs.len()];
+        for (name, value) in values {
+            let index = specs
+                .iter()
+                .position(|spec| spec.name == *name)
+                .expect("a column the adapter requests");
+            cells[index] = (*value).to_owned();
+        }
+        cells.join("\t")
+    }
+
+    /// A complete TCP record, so a test can break exactly one column of it.
+    fn tcp_values(number: &str) -> Vec<(&'static str, String)> {
+        let defaults = [
+            ("frame.time_epoch", "1700000000.100000"),
+            ("frame.len", "66"),
+            ("frame.cap_len", "66"),
+            ("frame.protocols", "eth:ip:tcp"),
+            ("ip.src", "10.0.0.1"),
+            ("ip.dst", "10.0.0.2"),
+            ("eth.src", "aa:bb:cc:dd:ee:ff"),
+            ("eth.dst", "00:11:22:33:44:55"),
+            ("tcp.srcport", "1234"),
+            ("tcp.dstport", "443"),
+            ("tcp.flags", "0x00000018"),
+            ("ip.proto", "0x0006"),
+            ("ip.ttl", "64"),
+            ("tcp.seq_raw", "0x00000064"),
+            ("tcp.ack_raw", "0x00000001"),
+            ("tcp.len", "0"),
+            ("tcp.window_size_value", "64240"),
+        ];
+        let mut values = vec![("frame.number", number.to_owned())];
+        values.extend(defaults.map(|(name, value)| (name, value.to_owned())));
+        values
+    }
+
+    fn row(values: &[(&'static str, String)]) -> String {
+        let borrowed: Vec<(&str, &str)> = values
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        engine_row(&borrowed)
+    }
+
+    /// An engine that records the columns it was asked for, then prints rows.
+    fn recording_stub(dir: &Path, argv_log: &Path, rows: &[String]) -> PathBuf {
+        let mut body = format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do printf '%s\\n' \"$arg\" >> '{}'; done\n",
+            argv_log.display()
+        );
+        for row in rows {
+            body.push_str(&format!("printf '%s\\n' '{row}'\n"));
+        }
+        script(dir, "recording-tshark", &body)
+    }
+
+    async fn observe(
+        adapter: &TsharkAdapter,
+        dir: &Path,
+        cancel: CancellationToken,
+    ) -> Result<
+        (
+            Vec<pcap_domain::PacketObservation>,
+            Vec<pcap_ports::PacketIssue>,
+        ),
+        AnalysisError,
+    > {
+        let query = PacketStreamQuery::new(source(dir)).with_record_limit(Some(100));
+        pcap_ports::collect_observations(adapter.observe_stream(query, cancel)).await
+    }
+
+    #[tokio::test]
+    async fn observations_travel_with_their_isolated_quality_events() {
+        let dir = work_dir("observe-events");
+        let argv_log = dir.join("argv");
+        let _ = std::fs::remove_file(&argv_log);
+        std::fs::create_dir_all(&dir).expect("create stub directory");
+        let mut incomplete = tcp_values("3");
+        incomplete.retain(|(name, _)| *name != "tcp.window_size_value");
+        let mut unnumbered = tcp_values("2");
+        unnumbered.retain(|(name, _)| *name != "frame.number");
+        let engine = recording_stub(
+            &dir,
+            &argv_log,
+            &[row(&tcp_values("1")), row(&unnumbered), row(&incomplete)],
+        );
+        let adapter = adapter(engine, Duration::from_secs(20));
+        let (packets, issues) = observe(&adapter, &dir, CancellationToken::new())
+            .await
+            .expect("a broken record never ends the stream");
+        assert_eq!(
+            packets
+                .iter()
+                .map(|item| item.packet_number)
+                .collect::<Vec<_>>(),
+            vec![1, 3],
+            "the record without an identity is dropped, the rest keeps flowing"
+        );
+        assert_eq!(packets[0].packet_number, 1);
+        assert_eq!(
+            packets[0]
+                .transport
+                .as_ref()
+                .and_then(|transport| transport.ports()),
+            Some((1234, 443))
+        );
+        assert_eq!(issues.len(), 2, "{issues:?}");
+        assert_eq!(
+            issues[0].kind,
+            IssueKind::Validation,
+            "a missing frame number is a validation failure"
+        );
+        assert_eq!(issues[0].packet_number, None);
+        assert_eq!(issues[0].quality, PacketQuality::Malformed);
+        // A partial record is both a record and a report of what it lacks.
+        assert_eq!(
+            issues[1].packet_number,
+            Some(3),
+            "the partial record keeps its identity in the report"
+        );
+        assert_eq!(issues[1].quality, PacketQuality::Partial);
+        assert!(issues[1].detail.contains("tcp header fields incomplete"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_observation_request_drops_the_groups_the_engine_lacks() {
+        let dir = work_dir("observe-capability");
+        let argv_log = dir.join("argv");
+        std::fs::create_dir_all(&dir).expect("create stub directory");
+        let capability = FieldCapabilities {
+            ipv6: false,
+            dns: false,
+            tls: false,
+            http: false,
+            ..FieldCapabilities::assume_supported()
+        };
+        // The stub has to print exactly the columns such an engine is asked for.
+        let specs: Vec<command::FieldSpec> = command::SUMMARY_FIELDS
+            .iter()
+            .copied()
+            .filter(|spec| capability.supports(spec.name))
+            .collect();
+        let values = tcp_values("1");
+        let borrowed: Vec<(&str, &str)> = values
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let engine = recording_stub(&dir, &argv_log, &[engine_row_in(&specs, &borrowed)]);
+        let adapter = adapter(engine, Duration::from_secs(20));
+        adapter.set_field_capabilities(capability);
+        let (packets, issues) = observe(&adapter, &dir, CancellationToken::new())
+            .await
+            .expect("a narrowed request still decodes");
+        assert_eq!(packets.len(), 1);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(
+            adapter.missing_field_groups(),
+            vec!["ipv6", "dns", "tls", "http"],
+            "the downgrade is reportable"
+        );
+        let requested = std::fs::read_to_string(&argv_log).expect("argv log");
+        for dropped in [
+            "ipv6.nxt",
+            "dns.id",
+            "tls.handshake.type",
+            "http.response.code",
+        ] {
+            assert!(
+                !requested.contains(dropped),
+                "{dropped} was requested although the engine lacks it"
+            );
+        }
+        assert!(requested.contains("tcp.seq_raw"));
+        assert!(requested.contains("_ws.col.Info"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_engine_without_frame_number_blocks_the_observation_stream() {
+        let dir = work_dir("observe-blocked");
+        let adapter = adapter(slow_stub(&dir), Duration::from_secs(5));
+        adapter.set_field_capabilities(FieldCapabilities {
+            frame: false,
+            ..FieldCapabilities::assume_supported()
+        });
+        let error = observe(&adapter, &dir, CancellationToken::new())
+            .await
+            .expect_err("no record can be keyed without frame.number");
+        assert_eq!(error.kind(), AnalysisErrorKind::Internal);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn cancellation_stops_the_observation_stream() {
+        let dir = work_dir("observe-cancel");
+        let adapter = adapter(slow_stub(&dir), Duration::from_secs(60));
+        let token = CancellationToken::new();
+        let canceller = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            canceller.cancel();
+        });
+        let started = Instant::now();
+        let error = tokio::time::timeout(Duration::from_secs(10), observe(&adapter, &dir, token))
+            .await
+            .expect("cancellation must return promptly")
+            .expect_err("a cancelled observation scan must fail");
+        assert_eq!(error.kind(), AnalysisErrorKind::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {

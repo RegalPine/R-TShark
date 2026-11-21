@@ -14,7 +14,9 @@ pub mod task;
 use futures::stream::BoxStream;
 use pcap_contracts::{EndpointSelector, TimeRange};
 use pcap_domain::{AnalysisScope, CaptureSource, Endpoint, PacketRecord, Timestamp};
-use pcap_ports::{AnalysisError, PacketAnalyzer, PacketStreamQuery};
+use pcap_ports::{
+    AnalysisError, ObservationEvent, PacketAnalyzer, PacketObservationAnalyzer, PacketStreamQuery,
+};
 use std::net::IpAddr;
 use std::str::FromStr;
 use tokio_util::sync::CancellationToken;
@@ -309,6 +311,28 @@ pub fn record_stream<'a>(
     cancel: CancellationToken,
 ) -> BoxStream<'a, Result<PacketRecord, AnalysisError>> {
     analyzer.summarize_stream(
+        PacketStreamQuery::new(CaptureSource::new(source))
+            .with_record_limit(record_limit)
+            .with_filter(filter),
+        cancel,
+    )
+}
+
+/// Asks the engine for the same scope the record stream read, but with the
+/// observation-shape decoding attached (PCAP-PLAN-001 §4-A1.11).
+///
+/// A use case runs the transport analysis alongside the record scan on the
+/// same authorization boundary: the engine is queried twice but sees the same
+/// filter, budget and cancellation, so the two reports describe the same scope
+/// and the transport facts can be attached without inventing a second path.
+pub fn observation_stream<'a>(
+    analyzer: &'a dyn PacketObservationAnalyzer,
+    source: &str,
+    filter: Option<String>,
+    record_limit: Option<u64>,
+    cancel: CancellationToken,
+) -> BoxStream<'a, Result<ObservationEvent, AnalysisError>> {
+    analyzer.observe_stream(
         PacketStreamQuery::new(CaptureSource::new(source))
             .with_record_limit(record_limit)
             .with_filter(filter),

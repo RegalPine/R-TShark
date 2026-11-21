@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-029",
+  "file_name": "tcp-duplicate-ack.pcap",
+  "category": "tcp",
+  "format": "PCAP",
+  "description": "Three identical pure acknowledgements issued while a data hole stays open",
+  "source": "synthesized by tests/fixtures/synth.rs::duplicate_ack, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "TCP"],
+  "expected_packets": 8,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": ["duplicate-ack-run"],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "16480aef7c79aa480973755c37ffcd9aba7e255b9ee8756b6942b192100c6145",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "Handshake completes, client sends two data segments (seq 1001 and 1021), then the server returns three pure ACKs all fixing acknowledgement at 1021 — the second segment is missing on the wire. The A1.8 duplicate-ack reducer must observe the run of three identical acknowledgements with an open gap and emit a DuplicateAckRun fact; the sample deliberately stops short of the retransmission that would follow, so no retransmission fact is promised. Local extension identifier continuing the PCAP-TEST-025 pattern. Cross-reference: sample.yaml document tcp-duplicate-ack-001."
+}

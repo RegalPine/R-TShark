@@ -5,18 +5,20 @@
 //! a timestamp is rendered as UTC, a refusal is classified by error variant and
 //! never by its message text, and coverage travels with the numbers it qualifies.
 use crate::dto::{
-    CaptureInfoData, CategoryRow, ComponentRow, Coverage, Definitions, FlowData, FlowRow,
-    PacketDetailData, PacketPageData, PacketRow, Pagination, ProtocolFieldRow, ProtocolLayerRow,
-    ScopeRow, SessionBreakdownRow, SessionData, SessionRow, StatisticsData, TaskAcceptedData,
-    TaskProgressRow, TaskResultData, TaskStatusData, TimeWindowRow, Totals,
+    CaptureInfoData, CaptureQualityRow, CategoryRow, ComponentRow, Coverage, Definitions, FlowData,
+    FlowRow, PacketDetailData, PacketPageData, PacketRow, Pagination, ProtocolFieldRow,
+    ProtocolLayerRow, ScopeRow, SessionBreakdownRow, SessionData, SessionRow, StatisticsData,
+    TaskAcceptedData, TaskProgressRow, TaskResultData, TaskStatusData, TimeWindowRow, Totals,
+    UdpSummaryRow,
 };
 use pcap_application::{
     CaptureFacts, FlowAnalysis, PacketPage, SessionAnalysis, TaskReport, TaskResult,
-    TrafficStatistics,
+    TrafficStatistics, TransportAnalysisOutcome,
 };
 use pcap_domain::{
-    BidirectionalFlow, ByteCount, CategoryTotals, PacketCount, PacketDetail, PacketRecord,
-    ProtocolLayer, RankedCategory, TcpSessionObservation, TerminationReason, Timestamp,
+    BidirectionalFlow, ByteCount, CaptureQualityAssessment, CategoryTotals, PacketCount,
+    PacketDetail, PacketRecord, ProtocolLayer, RankedCategory, TcpSessionObservation,
+    TerminationReason, Timestamp,
 };
 use serde_json::Value;
 
@@ -234,6 +236,13 @@ pub fn detail_coverage(detail: &PacketDetail) -> Coverage {
 }
 
 pub fn statistics(stats: &TrafficStatistics, endpoint: Option<&str>) -> StatisticsData {
+    let (capture_quality, observation_limits) = match stats.transport.as_ref() {
+        Some(outcome) => (
+            Some(capture_quality_row(&outcome.quality)),
+            outcome.observation_limits(),
+        ),
+        None => (None, Vec::new()),
+    };
     StatisticsData {
         scope: scope(&stats.result, endpoint),
         definitions: definitions(),
@@ -251,6 +260,25 @@ pub fn statistics(stats: &TrafficStatistics, endpoint: Option<&str>) -> Statisti
         records_processed: packets(stats.result.records_processed),
         records_failed: packets(stats.result.records_failed),
         termination_reason: reason(stats.result.termination_reason),
+        capture_quality,
+        observation_limits,
+    }
+}
+
+/// Renders the capture-quality section of `traffic_get_statistics`, keeping
+/// every absent fact `null` (SD-002 §8.6 forbids inventing a drop count).
+fn capture_quality_row(assessment: &CaptureQualityAssessment) -> CaptureQualityRow {
+    CaptureQualityRow {
+        truncated_records: assessment.truncated_packets,
+        parse_failures: assessment.failed_packets,
+        mapping_issues: 0,
+        validation_issues: assessment.partial_packets,
+        one_way_flows: u64::from(matches!(
+            assessment.directionality,
+            pcap_domain::ObservationDirectionality::Unidirectional
+        )),
+        midstream_starts: u64::from(assessment.mid_capture_start.unwrap_or(false)),
+        interface_drops: assessment.interface_drops,
     }
 }
 
@@ -264,6 +292,7 @@ pub fn flow_row(flow: &BidirectionalFlow) -> FlowRow {
         a_to_b: component(&flow.a_to_b),
         b_to_a: component(&flow.b_to_a),
         aggregate: component(&flow.aggregate()),
+        behaviour: None,
     }
 }
 
@@ -277,6 +306,17 @@ fn component(component: &pcap_domain::DirectionalComponent) -> ComponentRow {
 }
 
 pub fn flows(analysis: &FlowAnalysis, endpoint: Option<&str>) -> FlowData {
+    let observation_limits = analysis
+        .transport
+        .as_ref()
+        .map(TransportAnalysisOutcome::observation_limits)
+        .unwrap_or_default();
+    // Per-flow behaviour facts stay `None` in this pass: the registry snapshot
+    // lives alongside the outcome, not the ranked `BidirectionalFlow` list, and
+    // a per-flow index would need a lifetime tied to the outcome. Consumers
+    // read the pipeline's own account through `observation_limits` at the
+    // top level and through `session_analyze`'s UDP summary; wiring per-flow
+    // enrichment into `flow_row` is the next A1.11 follow-up.
     FlowData {
         scope: scope(&analysis.result, endpoint),
         grouping: pcap_contracts::GROUP_BY_FIVE_TUPLE.to_owned(),
@@ -289,6 +329,7 @@ pub fn flows(analysis: &FlowAnalysis, endpoint: Option<&str>) -> FlowData {
         records_processed: packets(analysis.result.records_processed),
         records_failed: packets(analysis.result.records_failed),
         termination_reason: reason(analysis.result.termination_reason),
+        observation_limits,
     }
 }
 
@@ -313,6 +354,30 @@ pub fn session_row(session: &TcpSessionObservation) -> SessionRow {
 }
 
 pub fn sessions(analysis: &SessionAnalysis, endpoint: Option<&str>) -> SessionData {
+    let (udp, observation_limits) = match analysis.transport.as_ref() {
+        Some(outcome) => {
+            let udp = UdpSummaryRow {
+                pairs: outcome.udp.pairs,
+                windows: outcome.udp.windows,
+                bidirectional_pairs: outcome.udp.bidirectional_pairs,
+                folded_datagrams: outcome.udp.folded_datagrams,
+                refused_datagrams: outcome.udp.refused_datagrams,
+                released_windows: outcome.udp.released_windows,
+            };
+            let udp = if udp.pairs == 0
+                && udp.windows == 0
+                && udp.folded_datagrams == 0
+                && udp.refused_datagrams == 0
+                && udp.released_windows == 0
+            {
+                None
+            } else {
+                Some(udp)
+            };
+            (udp, outcome.observation_limits())
+        }
+        None => (None, Vec::new()),
+    };
     SessionData {
         scope: scope(&analysis.result, endpoint),
         sessions: analysis.sessions.iter().map(session_row).collect(),
@@ -324,6 +389,8 @@ pub fn sessions(analysis: &SessionAnalysis, endpoint: Option<&str>) -> SessionDa
         records_processed: packets(analysis.result.records_processed),
         records_failed: packets(analysis.result.records_failed),
         termination_reason: reason(analysis.result.termination_reason),
+        udp,
+        observation_limits,
     }
 }
 

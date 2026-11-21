@@ -16,6 +16,9 @@ path = "../pcap-ports"
 [dependencies.pcap-contracts]
 path = "../pcap-contracts"
 
+[dependencies.pcap-infrastructure]
+path = "../pcap-infrastructure"
+
 [dependencies]
 tokio.workspace = true
 tokio-util.workspace = true

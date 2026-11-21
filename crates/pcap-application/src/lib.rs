@@ -21,6 +21,9 @@ pub use execution::registry::{
     DEFAULT_CANCEL_GRACE, DEFAULT_MAX_TASKS,
 };
 pub use execution::scan::{is_record_defect, scan, stop_reason, ScanReport};
+pub use execution::transport::{
+    analyse_transport, TransportAnalysisConfig, TransportAnalysisOutcome, UdpAnalysisSummary,
+};
 pub use services::capture::{CaptureFacts, CaptureService};
 pub use services::flow::{FlowAnalysis, FlowService};
 pub use services::packet::{PacketPage, PacketService};

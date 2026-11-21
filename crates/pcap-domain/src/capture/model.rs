@@ -98,6 +98,54 @@ impl CaptureSource {
     }
 }
 
+/// Digest algorithm a content hash was computed with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HashAlgorithm {
+    Sha256,
+}
+
+impl HashAlgorithm {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sha256 => "sha256",
+        }
+    }
+}
+
+/// Digest of a capture file's contents, identifying the input version and
+/// grounding analysis traceability (PCAP-SD-002 §3.2).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ContentHash {
+    pub algorithm: HashAlgorithm,
+    /// Lowercase hex digest as computed by the source.
+    pub hex: String,
+}
+
+impl ContentHash {
+    /// Accepts only a complete lowercase SHA-256 hex digest: a truncated or
+    /// malformed digest would silently break traceability.
+    pub fn sha256(hex: impl Into<String>) -> Result<Self, crate::DomainError> {
+        let hex = hex.into();
+        let valid = hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if !valid {
+            return Err(crate::DomainError::invalid_value("content hash", hex));
+        }
+        Ok(Self {
+            algorithm: HashAlgorithm::Sha256,
+            hex,
+        })
+    }
+}
+
+impl std::fmt::Display for ContentHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.algorithm.as_str(), self.hex)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,5 +184,25 @@ mod tests {
         assert_eq!(resource.packet_count, None);
         assert_eq!(resource.first_timestamp, Timestamp::Unknown);
         assert!(resource.is_metadata_only());
+    }
+
+    #[test]
+    fn content_hashes_admit_only_a_complete_lowercase_digest() {
+        let digest = format!("{:0>64}", "a9");
+        let hash = ContentHash::sha256(digest.clone()).expect("64 lowercase hex digits");
+        assert_eq!(hash.to_string(), format!("sha256:{digest}"));
+        assert_eq!(hash.algorithm.as_str(), "sha256");
+        for broken in [
+            "".to_string(),
+            digest[..63].to_string(),
+            format!("{digest}0"),
+            digest.to_uppercase(),
+            format!("{:0>64}", "z"),
+        ] {
+            assert!(
+                ContentHash::sha256(broken.clone()).is_err(),
+                "{broken:?} is not a digest"
+            );
+        }
     }
 }

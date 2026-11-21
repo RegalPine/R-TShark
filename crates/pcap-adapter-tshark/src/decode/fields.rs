@@ -11,7 +11,7 @@ const COLUMN_SEPARATOR: u8 = b'\t';
 const VALUE_SEPARATOR: char = ',';
 
 /// Splits a record line into columns, keeping the requested field order.
-fn columns(line: &[u8]) -> Result<Vec<&str>, AnalysisError> {
+pub(crate) fn columns(line: &[u8]) -> Result<Vec<&str>, AnalysisError> {
     let text = strip_record_break(line);
     str::from_utf8(text)
         .map_err(|_| AnalysisError::ParseFailed("TShark emitted a field that is not UTF-8".into()))
@@ -24,7 +24,11 @@ fn strip_record_break(line: &[u8]) -> &[u8] {
 }
 
 /// First non-empty value of the columns that share a role.
-fn value<'a>(specs: &'a [FieldSpec], row: &'a [&'a str], role: FieldRole) -> Option<&'a str> {
+pub(crate) fn value<'a>(
+    specs: &'a [FieldSpec],
+    row: &'a [&'a str],
+    role: FieldRole,
+) -> Option<&'a str> {
     specs
         .iter()
         .zip(row.iter())
@@ -33,24 +37,24 @@ fn value<'a>(specs: &'a [FieldSpec], row: &'a [&'a str], role: FieldRole) -> Opt
 }
 
 /// A column may carry several occurrences; the first one describes the record.
-fn split_value(cell: &str) -> Option<&str> {
+pub(crate) fn split_value(cell: &str) -> Option<&str> {
     cell.split(VALUE_SEPARATOR)
         .map(str::trim)
         .find(|part| !part.is_empty())
 }
 
-fn parse_number(raw: &str) -> Option<u64> {
+pub(crate) fn parse_number(raw: &str) -> Option<u64> {
     raw.strip_prefix("0x")
         .or_else(|| raw.strip_prefix("0X"))
         .and_then(|hex| u64::from_str_radix(hex, 16).ok())
         .or_else(|| raw.parse::<u64>().ok())
 }
 
-fn parse_u16(raw: &str) -> Option<u16> {
+pub(crate) fn parse_u16(raw: &str) -> Option<u16> {
     parse_number(raw).and_then(|value| u16::try_from(value).ok())
 }
 
-fn parse_flags(raw: &str) -> Option<u16> {
+pub(crate) fn parse_flags(raw: &str) -> Option<u16> {
     raw.strip_prefix("0x")
         .or_else(|| raw.strip_prefix("0X"))
         .and_then(|hex| u16::from_str_radix(hex, 16).ok())

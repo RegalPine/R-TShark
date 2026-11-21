@@ -592,6 +592,7 @@ dependencies = [
  "futures",
  "pcap-contracts",
  "pcap-domain",
+ "pcap-infrastructure",
  "pcap-ports",
  "tokio",
  "tokio-util",
@@ -613,6 +614,7 @@ dependencies = [
 name = "pcap-infrastructure"
 version = "0.1.0"
 dependencies = [
+ "pcap-domain",
  "pcap-ports",
  "serde",
  "thiserror",

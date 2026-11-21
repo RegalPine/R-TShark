@@ -1,7 +1,8 @@
 //! Flow classification rules: five-tuple normalization and bidirectional
 //! merging. Pure functions only, so the grouping convention has one home.
 use crate::flow::model::{BidirectionalFlow, FlowDirection, FlowKey};
-use crate::packet::model::PacketRecord;
+use crate::packet::model::{Endpoint, PacketRecord};
+use crate::packet::observation::{PacketObservation, TransportObservation};
 use crate::DomainError;
 
 /// Label used when a record carries no transport or application protocol.
@@ -66,6 +67,46 @@ pub fn rank_flows(flows: &[BidirectionalFlow], max: usize) -> Vec<BidirectionalF
     }
     ranked.truncate(max);
     ranked
+}
+
+/// Protocol a standardized observation is grouped under: the transport it was
+/// seen on, otherwise the deepest protocol the engine named, otherwise
+/// `unknown`. An unclassified transport number is not turned into a label.
+pub fn observation_protocol_label(observation: &PacketObservation) -> String {
+    let transport = match observation.transport {
+        Some(TransportObservation::Tcp(_)) => Some("tcp"),
+        Some(TransportObservation::Udp(_)) => Some("udp"),
+        Some(TransportObservation::Other { .. }) | None => None,
+    };
+    transport
+        .or_else(|| observation.top_protocol())
+        .unwrap_or(UNKNOWN_PROTOCOL)
+        .to_owned()
+}
+
+/// Key of the pair a standardized observation belongs to, with the side it was
+/// observed from.
+///
+/// The endpoints keep their ports when the transport names them, matching the
+/// record path's convention; a transport without port semantics is keyed on its
+/// addresses alone instead of on guessed ports (§12.5). An observation without
+/// network addressing, or addressed to itself, belongs to no flow.
+pub fn observation_flow_key(observation: &PacketObservation) -> Option<(FlowKey, FlowDirection)> {
+    let network = observation.network.as_ref()?;
+    let ports = observation.transport.as_ref().and_then(|t| t.ports());
+    let source = Endpoint::network(network.source.to_string(), ports.map(|(a, _)| a));
+    let destination = Endpoint::network(network.destination.to_string(), ports.map(|(_, b)| b));
+    if source == destination {
+        return None;
+    }
+    // The key already labels which side is forward, so the convention has one
+    // home instead of being decided twice.
+    FlowKey::observed(source, destination, observation_protocol_label(observation))
+        .ok()
+        .map(|key| {
+            let direction = key.direction;
+            (key, direction)
+        })
 }
 
 #[cfg(test)]
@@ -152,5 +193,146 @@ mod tests {
         assert_eq!(direction_of(&flow, &backward), Some(FlowDirection::Reverse));
         let other = record("10.0.0.9", 1, "10.0.0.8", 2);
         assert_eq!(direction_of(&flow, &other), None);
+    }
+
+    use crate::packet::observation::{
+        FrameObservation, NetworkObservation, PacketTimestamp, TcpObservation, UdpObservation,
+    };
+    use std::net::IpAddr;
+
+    fn address(text: &str) -> IpAddr {
+        text.parse().expect("a literal address")
+    }
+
+    fn tcp(sport: u16, dport: u16) -> TransportObservation {
+        TransportObservation::Tcp(TcpObservation {
+            source_port: sport,
+            destination_port: dport,
+            sequence_number: Some(1),
+            acknowledgement_number: Some(1),
+            flags: Some(0x10),
+            window_size: Some(64_000),
+            payload_length: Some(0),
+        })
+    }
+
+    fn udp(sport: u16, dport: u16) -> TransportObservation {
+        TransportObservation::Udp(UdpObservation {
+            source_port: sport,
+            destination_port: dport,
+            length: Some(28),
+        })
+    }
+
+    fn observation(
+        source: &str,
+        destination: &str,
+        transport: Option<TransportObservation>,
+        protocols: &[&str],
+    ) -> PacketObservation {
+        let network = transport
+            .as_ref()
+            .map(|_| (address(source), address(destination)));
+        PacketObservation {
+            packet_number: 1,
+            timestamp: Some(PacketTimestamp {
+                seconds: 1,
+                nanoseconds: 0,
+            }),
+            frame: FrameObservation {
+                captured_length: 74,
+                original_length: Some(74),
+                interface_id: None,
+            },
+            link: None,
+            network: network.map(|(source, destination)| NetworkObservation {
+                source,
+                destination,
+                protocol_number: Some(6),
+                ttl_or_hop_limit: Some(64),
+            }),
+            transport,
+            application: Vec::new(),
+            raw_protocols: protocols.iter().map(|name| (*name).to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn an_observation_of_either_side_shares_one_flow_key() {
+        let forward = observation(
+            "10.0.0.1",
+            "10.0.0.2",
+            Some(tcp(1234, 443)),
+            &["frame", "ip", "tcp"],
+        );
+        let backward = observation(
+            "10.0.0.2",
+            "10.0.0.1",
+            Some(tcp(443, 1234)),
+            &["frame", "ip", "tcp"],
+        );
+        let (left, left_side) = observation_flow_key(&forward).expect("a flow");
+        let (right, right_side) = observation_flow_key(&backward).expect("a flow");
+        assert_eq!(left.canonical(), right.canonical());
+        assert_eq!(left.protocol, "tcp");
+        assert_eq!(left_side, FlowDirection::Forward);
+        assert_eq!(right_side, FlowDirection::Reverse);
+        // The UDP pair is a separate flow: the transport is part of the key.
+        let dns = observation(
+            "10.0.0.1",
+            "10.0.0.2",
+            Some(udp(1234, 53)),
+            &["frame", "ip", "udp"],
+        );
+        let (dns_key, _) = observation_flow_key(&dns).expect("a flow");
+        assert_eq!(dns_key.protocol, "udp");
+        assert_ne!(dns_key.canonical(), left.canonical());
+    }
+
+    #[test]
+    fn a_transport_without_ports_is_keyed_on_its_addresses() {
+        let icmp = observation(
+            "10.0.0.1",
+            "10.0.0.2",
+            Some(TransportObservation::Other {
+                protocol_number: Some(1),
+            }),
+            &["frame", "ip", "icmp"],
+        );
+        let (key, _) = observation_flow_key(&icmp).expect("a flow");
+        assert_eq!(
+            key.source.port, None,
+            "no port was guessed for a transport that has none (§12.5)"
+        );
+        assert_eq!(key.protocol, "icmp");
+        // An observation without addressing belongs to no flow at all.
+        let unaddressed = observation("10.0.0.1", "10.0.0.2", None, &["frame"]);
+        assert!(observation_flow_key(&unaddressed).is_none());
+        let alone = observation(
+            "10.0.0.1",
+            "10.0.0.1",
+            Some(udp(53, 53)),
+            &["frame", "ip", "udp"],
+        );
+        assert!(
+            observation_flow_key(&alone).is_none(),
+            "a pair needs two endpoints"
+        );
+    }
+
+    #[test]
+    fn an_unnamed_transport_keeps_the_protocol_the_engine_named() {
+        let unnamed = observation(
+            "10.0.0.1",
+            "10.0.0.2",
+            Some(TransportObservation::Other {
+                protocol_number: None,
+            }),
+            &["frame", "ip"],
+        );
+        assert_eq!(observation_protocol_label(&unnamed), "ip");
+        let bare = observation("10.0.0.1", "10.0.0.2", Some(tcp(1, 2)), &[]);
+        // The transport still names the flow even when the chain was lost.
+        assert_eq!(observation_protocol_label(&bare), "tcp");
     }
 }

@@ -6,11 +6,15 @@
 mod analyzer;
 mod capture;
 mod error;
+mod observation;
 mod pipeline;
 
 pub use analyzer::{collect_records, PacketAnalyzer, PacketDetailAnalyzer, PacketStreamQuery};
 pub use capture::{CaptureInfo, CaptureInfoPort, CaptureMetadata, CaptureMetadataReader};
 pub use error::{AnalysisError, AnalysisErrorKind};
+pub use observation::{
+    collect_observations, IssueKind, ObservationEvent, PacketIssue, PacketObservationAnalyzer,
+};
 pub use pipeline::{
     AnalysisStage, ArtifactHandle, ArtifactReference, StageContext, StageDescriptor, StageOutcome,
 };

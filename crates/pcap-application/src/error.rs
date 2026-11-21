@@ -17,6 +17,11 @@ pub fn domain_error(error: DomainError) -> AnalysisError {
         DomainError::InvalidTimestamp(raw) => {
             AnalysisError::InvalidArgument(format!("invalid timestamp: {raw}"))
         }
+        // A value the domain refuses is a bad argument, described by the field
+        // that rejected it rather than by the caller's intentions.
+        DomainError::InvalidValue { field, value } => {
+            AnalysisError::InvalidArgument(format!("{field} is not a valid value: {value}"))
+        }
         DomainError::IdenticalFlowEndpoints => {
             AnalysisError::InvalidArgument("flow endpoints must be distinct".into())
         }
@@ -54,6 +59,10 @@ mod tests {
         assert_eq!(
             domain_error(DomainError::empty("capture resource id")),
             AnalysisError::InvalidArgument("capture resource id is empty".into())
+        );
+        assert_eq!(
+            domain_error(DomainError::invalid_value("content hash", "zz".into())),
+            AnalysisError::InvalidArgument("content hash is not a valid value: zz".into())
         );
     }
 

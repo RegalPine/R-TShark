@@ -79,3 +79,115 @@ expected:
   protocols: []
 license: project-test-fixture
 generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: tcp-handshake-001
+file: tcp-handshake.pcap
+category: tcp
+format: pcap
+description: A three-way handshake and a graceful four-way close, no payload
+sha256: 17c32835014bc22c77136e1ad692241b9636a20269cf2bee5bf121f1d4e5a42f
+size_bytes: 444
+expected:
+  packet_count: 6
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: tcp-failed-handshake-001
+file: tcp-failed-handshake.pcap
+category: tcp
+format: pcap
+description: A SYN re-sent three times that never draws a SYN-ACK
+sha256: d9f01380ada27434c47b62d202957f04e9863d7b388d21ef887e8abc8aaaaac5
+size_bytes: 234
+expected:
+  packet_count: 3
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: tcp-retransmission-001
+file: tcp-retransmission.pcap
+category: tcp
+format: pcap
+description: One data segment offered twice from the same sequence number
+sha256: 24adf30a7948f442041b15cbc79c5ae8645916800db3b05c5e275c018d143aa5
+size_bytes: 524
+expected:
+  packet_count: 6
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: tcp-duplicate-ack-001
+file: tcp-duplicate-ack.pcap
+category: tcp
+format: pcap
+description: Three identical acknowledgements while a data hole stays open
+sha256: 16480aef7c79aa480973755c37ffcd9aba7e255b9ee8756b6942b192100c6145
+size_bytes: 624
+expected:
+  packet_count: 8
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: tcp-zero-window-001
+file: tcp-zero-window.pcap
+category: tcp
+format: pcap
+description: The receiver advertises a zero window, then reopens it
+sha256: 420bf32599cec047c7e85048036f789b7ff5de68a75a42878ffdbfd15960b59a
+size_bytes: 484
+expected:
+  packet_count: 6
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: tcp-reset-001
+file: tcp-reset.pcap
+category: tcp
+format: pcap
+description: A connection attempt the peer refuses with an RST
+sha256: 5b6f966667621d516a934a7e4b7c049716dd6dde8242473815c215a17d579c69
+size_bytes: 164
+expected:
+  packet_count: 2
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: tcp-one-way-001
+file: tcp-one-way.pcap
+category: tcp
+format: pcap
+description: Traffic seen in only one direction, the return path never captured
+sha256: 5cfe273e5bb378d4e4e7b071018da0794f760531c30448c37e875dbe31ee5fb3
+size_bytes: 274
+expected:
+  packet_count: 3
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)

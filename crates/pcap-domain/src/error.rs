@@ -9,6 +9,8 @@ pub enum DomainError {
     FieldOutOfRange { field: &'static str, minimum: u64 },
     #[error("invalid capture timestamp: {0}")]
     InvalidTimestamp(String),
+    #[error("{field} is not a valid value: {value}")]
+    InvalidValue { field: &'static str, value: String },
     #[error("cannot move from {from} to {to}")]
     IllegalTransition {
         from: &'static str,
@@ -29,6 +31,10 @@ impl DomainError {
 
     pub fn invalid_timestamp(raw: String) -> Self {
         Self::InvalidTimestamp(raw)
+    }
+
+    pub fn invalid_value(field: &'static str, value: String) -> Self {
+        Self::InvalidValue { field, value }
     }
 
     pub fn illegal_transition(from: &'static str, to: &'static str) -> Self {

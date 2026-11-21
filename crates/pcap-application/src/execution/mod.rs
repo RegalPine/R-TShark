@@ -7,6 +7,7 @@
 pub mod pipeline;
 pub mod registry;
 pub mod scan;
+pub mod transport;
 
 pub use pipeline::{CatalogError, StageCatalog, StagePlan};
 pub use registry::{
@@ -14,3 +15,6 @@ pub use registry::{
     DEFAULT_CANCEL_GRACE, DEFAULT_MAX_TASKS,
 };
 pub use scan::{is_record_defect, scan, stop_reason, ScanReport};
+pub use transport::{
+    analyse_transport, TransportAnalysisConfig, TransportAnalysisOutcome, UdpAnalysisSummary,
+};

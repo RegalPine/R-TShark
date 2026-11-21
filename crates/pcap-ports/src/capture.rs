@@ -1,6 +1,8 @@
 //! Capture-facing ports: filesystem metadata and engine-measured capture facts.
 use crate::AnalysisError;
-use pcap_domain::{ByteCount, CaptureFormat, CaptureSource, Completeness, PacketCount, Timestamp};
+use pcap_domain::{
+    ByteCount, CaptureFormat, CaptureSource, Completeness, ContentHash, PacketCount, Timestamp,
+};
 use tokio_util::sync::CancellationToken;
 
 /// Measured facts about a capture file, taken from the filesystem alone.
@@ -9,6 +11,9 @@ pub struct CaptureMetadata {
     pub file_name: String,
     pub file_size: ByteCount,
     pub format: CaptureFormat,
+    /// Content digest identifying the input version for traceability
+    /// (PCAP-SD-002 §3.2). Absent when the reader does not compute one.
+    pub content_hash: Option<ContentHash>,
 }
 
 pub trait CaptureMetadataReader: Send + Sync {

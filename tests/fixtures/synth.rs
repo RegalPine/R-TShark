@@ -32,6 +32,8 @@ pub const SYN_ACK: u8 = 0x12;
 pub const ACK: u8 = 0x10;
 pub const PUSH_ACK: u8 = 0x18;
 pub const FIN_ACK: u8 = 0x11;
+pub const RST: u8 = 0x04;
+pub const RST_ACK: u8 = 0x14;
 
 /// pcap global header, little-endian magic, Ethernet on the wire.
 pub fn global_header() -> Vec<u8> {
@@ -79,6 +81,7 @@ fn tcp(
     sequence: u32,
     acknowledge: u32,
     flags: u8,
+    window: u16,
     payload: &[u8],
     source: [u8; 4],
     destination: [u8; 4],
@@ -90,7 +93,7 @@ fn tcp(
     segment.extend_from_slice(&acknowledge.to_be_bytes());
     segment.push(0x50); // data offset: 20 bytes, no options
     segment.push(flags);
-    segment.extend_from_slice(&65_535u16.to_be_bytes()); // window
+    segment.extend_from_slice(&window.to_be_bytes()); // window
     segment.extend_from_slice(&0u16.to_be_bytes()); // checksum placeholder
     segment.extend_from_slice(&0u16.to_be_bytes()); // urgent pointer
     segment.extend_from_slice(payload);
@@ -129,8 +132,7 @@ fn record(seconds: u32, micros: u32, frame: &[u8]) -> Vec<u8> {
     block
 }
 
-/// One client-to-server or server-to-client frame, fully assembled.
-#[allow(clippy::too_many_arguments)]
+/// One client-to-server or server-to-client frame at the default full window.
 fn packet(
     seconds: u32,
     micros: u32,
@@ -138,6 +140,30 @@ fn packet(
     sequence: u32,
     acknowledge: u32,
     flags: u8,
+    payload: &[u8],
+) -> Vec<u8> {
+    packet_w(
+        seconds,
+        micros,
+        from_client,
+        sequence,
+        acknowledge,
+        flags,
+        65_535,
+        payload,
+    )
+}
+
+/// One client-to-server or server-to-client frame, fully assembled.
+#[allow(clippy::too_many_arguments)]
+fn packet_w(
+    seconds: u32,
+    micros: u32,
+    from_client: bool,
+    sequence: u32,
+    acknowledge: u32,
+    flags: u8,
+    window: u16,
     payload: &[u8],
 ) -> Vec<u8> {
     let (source, destination, source_port, destination_port, source_mac, destination_mac) =
@@ -152,6 +178,7 @@ fn packet(
         sequence,
         acknowledge,
         flags,
+        window,
         payload,
         source,
         destination,
@@ -243,6 +270,214 @@ pub fn empty() -> Vec<u8> {
     global_header()
 }
 
+/// A clean three-way handshake and a graceful close, no payload.
+pub fn handshake() -> Vec<u8> {
+    let mut bytes = global_header();
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        10_000,
+        false,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(packet(BASE_SECONDS, 20_000, true, 1_001, 5_001, ACK, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        30_000,
+        true,
+        1_001,
+        5_001,
+        FIN_ACK,
+        &[],
+    ));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        40_000,
+        false,
+        5_001,
+        1_002,
+        FIN_ACK,
+        &[],
+    ));
+    bytes.extend(packet(BASE_SECONDS, 50_000, true, 1_002, 5_002, ACK, &[]));
+    bytes
+}
+
+/// A SYN that never draws a SYN-ACK: the connection attempt goes unanswered.
+pub fn failed_handshake() -> Vec<u8> {
+    let mut bytes = global_header();
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(BASE_SECONDS, 100_000, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(BASE_SECONDS, 300_000, true, 1_000, 0, SYN, &[]));
+    bytes
+}
+
+/// A data byte re-sent after it had already been acknowledged (§9.1).
+pub fn retransmission() -> Vec<u8> {
+    let request = vec![b'G'; 40];
+    let mut bytes = global_header();
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        10_000,
+        false,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(packet(BASE_SECONDS, 20_000, true, 1_001, 5_001, ACK, &[]));
+    // The segment is offered once, then re-offered from the same sequence.
+    bytes.extend(packet(
+        BASE_SECONDS,
+        30_000,
+        true,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &request,
+    ));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        230_000,
+        true,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &request,
+    ));
+    bytes.extend(packet(BASE_SECONDS, 240_000, false, 5_001, 1_041, ACK, &[]));
+    bytes
+}
+
+/// Three identical pure acknowledgements while data stays unacknowledged (§10.1).
+pub fn duplicate_ack() -> Vec<u8> {
+    let first = vec![b'A'; 20];
+    let second = vec![b'B'; 20];
+    let mut bytes = global_header();
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        10_000,
+        false,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(packet(BASE_SECONDS, 20_000, true, 1_001, 5_001, ACK, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        30_000,
+        true,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &first,
+    ));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        40_000,
+        true,
+        1_021,
+        5_001,
+        PUSH_ACK,
+        &second,
+    ));
+    // The receiver keeps acknowledging the first hole, three times over.
+    for step in 0..3 {
+        bytes.extend(packet_w(
+            BASE_SECONDS,
+            50_000 + step * 10_000,
+            false,
+            5_001,
+            1_021,
+            ACK,
+            65_535,
+            &[],
+        ));
+    }
+    bytes
+}
+
+/// The receiver advertises a zero window, then reopens it (§11.1).
+pub fn zero_window() -> Vec<u8> {
+    let request = vec![b'G'; 40];
+    let mut bytes = global_header();
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        10_000,
+        false,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(packet(BASE_SECONDS, 20_000, true, 1_001, 5_001, ACK, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        30_000,
+        true,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &request,
+    ));
+    // An acknowledgement that also closes the receive window entirely.
+    bytes.extend(packet_w(
+        BASE_SECONDS,
+        40_000,
+        false,
+        5_001,
+        1_041,
+        ACK,
+        0,
+        &[],
+    ));
+    // And the window update that reopens it.
+    bytes.extend(packet_w(
+        BASE_SECONDS,
+        140_000,
+        false,
+        5_001,
+        1_041,
+        ACK,
+        32_768,
+        &[],
+    ));
+    bytes
+}
+
+/// A connection the peer refuses outright with an RST.
+pub fn reset() -> Vec<u8> {
+    let mut bytes = global_header();
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(BASE_SECONDS, 10_000, false, 0, 1_001, RST_ACK, &[]));
+    bytes
+}
+
+/// Traffic seen in only one direction: the return path was never captured.
+pub fn one_way() -> Vec<u8> {
+    let request = vec![b'G'; 40];
+    let mut bytes = global_header();
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        10_000,
+        true,
+        1_001,
+        0,
+        PUSH_ACK,
+        &request,
+    ));
+    bytes.extend(packet(BASE_SECONDS, 20_000, true, 1_041, 0, FIN_ACK, &[]));
+    bytes
+}
+
 /// Every committed sample, in the order `sample.yaml` lists them.
 pub fn fixtures() -> Vec<Fixture> {
     vec![
@@ -265,6 +500,41 @@ pub fn fixtures() -> Vec<Fixture> {
             id: "empty-capture-001",
             file: "empty.pcap",
             bytes: empty(),
+        },
+        Fixture {
+            id: "tcp-handshake-001",
+            file: "tcp-handshake.pcap",
+            bytes: handshake(),
+        },
+        Fixture {
+            id: "tcp-failed-handshake-001",
+            file: "tcp-failed-handshake.pcap",
+            bytes: failed_handshake(),
+        },
+        Fixture {
+            id: "tcp-retransmission-001",
+            file: "tcp-retransmission.pcap",
+            bytes: retransmission(),
+        },
+        Fixture {
+            id: "tcp-duplicate-ack-001",
+            file: "tcp-duplicate-ack.pcap",
+            bytes: duplicate_ack(),
+        },
+        Fixture {
+            id: "tcp-zero-window-001",
+            file: "tcp-zero-window.pcap",
+            bytes: zero_window(),
+        },
+        Fixture {
+            id: "tcp-reset-001",
+            file: "tcp-reset.pcap",
+            bytes: reset(),
+        },
+        Fixture {
+            id: "tcp-one-way-001",
+            file: "tcp-one-way.pcap",
+            bytes: one_way(),
         },
     ]
 }
@@ -549,11 +819,11 @@ mod tests {
     #[test]
     fn the_samples_are_distinct_and_named() {
         let list = fixtures();
-        assert_eq!(list.len(), 4);
+        assert_eq!(list.len(), 11, "four original plus seven behaviour samples");
         let mut names: Vec<&str> = list.iter().map(|fixture| fixture.file).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 4, "one file per sample");
+        assert_eq!(names.len(), list.len(), "one file per sample");
         assert!(list.iter().all(|fixture| !fixture.bytes.is_empty()));
         assert_eq!(empty().len(), 24, "a container with no records");
         assert_eq!(scan(&empty()), (Vec::new(), false));

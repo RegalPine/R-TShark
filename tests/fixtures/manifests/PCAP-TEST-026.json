@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-026",
+  "file_name": "tcp-handshake.pcap",
+  "category": "tcp",
+  "format": "PCAP",
+  "description": "A three-way TCP handshake followed by a graceful four-way close, no payload anywhere",
+  "source": "synthesized by tests/fixtures/synth.rs::handshake, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "TCP"],
+  "expected_packets": 6,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "sha256": "17c32835014bc22c77136e1ad692241b9636a20269cf2bee5bf121f1d4e5a42f",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "SYN / SYN-ACK / ACK then FIN-ACK / FIN-ACK / ACK on the wire, no data segments at all. The transport state machine must classify the flow as established and then cleanly closed, which is the negative control for the A1.7 handshaking and A1.8 fact-set tests. The identifier sits outside the PCAP-SD-014 section 4.3 list, matching the local extension pattern PCAP-TEST-025 established; it must not be renumbered into the specification's range. Cross-reference: sample.yaml document tcp-handshake-001 and PCAP-PLAN-001 A1.12 behaviour sample set."
+}

@@ -3,25 +3,41 @@
 //! The engine is injected through port traits only, so this crate never depends
 //! on a concrete parser adapter and never exposes engine types upward.
 use futures::StreamExt;
-use pcap_domain::{ByteCount, CaptureFormat, CaptureSource, PacketDetail, PacketRecord};
+use pcap_domain::{
+    ByteCount, CaptureFormat, CaptureSource, ContentHash, HashAlgorithm, PacketDetail, PacketRecord,
+};
 use pcap_ports::{
     AnalysisError, AnalysisErrorKind, CaptureInfo, CaptureInfoPort, CaptureMetadata,
-    CaptureMetadataReader, PacketAnalyzer, PacketDetailAnalyzer, PacketStreamQuery,
+    CaptureMetadataReader, PacketAnalyzer, PacketDetailAnalyzer, PacketObservationAnalyzer,
+    PacketStreamQuery,
 };
 use std::{
-    io::Read,
+    io::{Read, Seek},
     path::{Path, PathBuf},
     sync::Arc,
 };
 use tokio_util::sync::CancellationToken;
+
+mod sha256;
 
 /// Cap accepted when the deployment does not configure one. A capture larger
 /// than this is refused rather than partially read.
 pub const DEFAULT_MAX_CAPTURE_FILE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 
 /// Engine capabilities required behind the authorization boundary.
-pub trait AnalysisEngine: PacketAnalyzer + PacketDetailAnalyzer + CaptureInfoPort {}
-impl<T: PacketAnalyzer + PacketDetailAnalyzer + CaptureInfoPort> AnalysisEngine for T {}
+///
+/// `PacketObservationAnalyzer` joins the trio (PCAP-PLAN-001 §4-A1.11): every
+/// engine that answers the record, detail and capture-info ports must also
+/// answer the observation port, so flow/session/statistics output can grow
+/// behaviour facts and capture-quality sections without a second boundary.
+pub trait AnalysisEngine:
+    PacketObservationAnalyzer + PacketAnalyzer + PacketDetailAnalyzer + CaptureInfoPort
+{
+}
+impl<T: PacketObservationAnalyzer + PacketAnalyzer + PacketDetailAnalyzer + CaptureInfoPort>
+    AnalysisEngine for T
+{
+}
 
 /// One authorized directory together with the file size it tolerates.
 #[derive(Clone, Debug)]
@@ -196,11 +212,39 @@ fn inspect_metadata(path: &Path, size: ByteCount) -> Result<CaptureMetadata, Ana
             "unsupported capture file signature".into(),
         ));
     }
+    // A content digest lets a later run prove it read the same bytes, so an
+    // observation can be re-verified against the exact sample it came from
+    // (PCAP-SD-002 §3.2). Only a known container is hashed: a refused file
+    // never costs a full pass.
+    let content_hash = ContentHash {
+        algorithm: HashAlgorithm::Sha256,
+        hex: digest_content(&mut file)?,
+    };
     Ok(CaptureMetadata {
         file_name,
         file_size: size,
         format,
+        content_hash: Some(content_hash),
     })
+}
+
+/// Streams the whole file through SHA-256 in bounded memory: one fixed chunk
+/// is in flight regardless of how large the capture is.
+fn digest_content(file: &mut std::fs::File) -> Result<String, AnalysisError> {
+    const CHUNK_BYTES: usize = 64 * 1024;
+    file.rewind()
+        .map_err(|_| AnalysisError::Internal("capture content is unreadable".into()))?;
+    let mut hasher = sha256::Sha256::new();
+    let mut chunk = vec![0u8; CHUNK_BYTES];
+    loop {
+        let read = file
+            .read(&mut chunk)
+            .map_err(|_| AnalysisError::Internal("capture content is unreadable".into()))?;
+        if read == 0 {
+            return Ok(hasher.finalize());
+        }
+        hasher.update(&chunk[..read]);
+    }
 }
 
 impl CaptureMetadataReader for CaptureRoot {
@@ -243,6 +287,22 @@ impl<E: AnalysisEngine> AuthorizedAnalyzer<E> {
             record_limit: query.record_limit,
             filter: query.filter.clone(),
         })
+    }
+}
+
+impl<E: AnalysisEngine> PacketObservationAnalyzer for AuthorizedAnalyzer<E> {
+    fn observe_stream(
+        &self,
+        query: PacketStreamQuery,
+        cancel: CancellationToken,
+    ) -> futures::stream::BoxStream<'_, Result<pcap_ports::ObservationEvent, AnalysisError>> {
+        match self.authorized(&query) {
+            // Same authorization rule as `summarize_stream`: the path is
+            // rewritten before the engine sees it and a refusal becomes the
+            // stream's only item so no engine process starts.
+            Ok(authorized) => self.inner.observe_stream(authorized, cancel),
+            Err(error) => futures::stream::once(async move { Err(error) }).boxed(),
+        }
     }
 }
 
@@ -342,6 +402,21 @@ mod tests {
             out_of_order: false,
             dissection: DissectionStatus::Dissected,
             info: Some("GET / HTTP/1.1".into()),
+        }
+    }
+
+    impl PacketObservationAnalyzer for RecordingEngine {
+        fn observe_stream(
+            &self,
+            query: PacketStreamQuery,
+            _cancel: CancellationToken,
+        ) -> futures::stream::BoxStream<'_, Result<pcap_ports::ObservationEvent, AnalysisError>>
+        {
+            self.record(&query.source.path);
+            // The fixture never yields a real observation: the authorization
+            // rewiring is what the surrounding tests measure. An empty stream
+            // is the smallest behaviour that respects the contract.
+            futures::stream::empty().boxed()
         }
     }
 
@@ -467,8 +542,51 @@ mod tests {
         assert_eq!(meta.file_name, "ok.pcap");
         assert_eq!(meta.format, CaptureFormat::Pcap);
         assert_eq!(meta.file_size, ByteCount(68));
+        // The fixture bytes are signature plus 64 zero bytes; the digest below
+        // comes from an independent SHA-256 implementation, not from this crate.
+        let hash = meta.content_hash.clone().expect("content hash");
+        assert_eq!(hash.algorithm, HashAlgorithm::Sha256);
+        assert_eq!(
+            hash.hex,
+            "05c76ebec516c3d0c1c0f9b09c68cf9e70d8cf7d6a958eee66202a245e558c57"
+        );
         let ng = reader.inspect("next.pcapng").expect("pcapng metadata");
         assert_eq!(ng.format, CaptureFormat::PcapNg);
+        assert!(ng.content_hash.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn content_digest_identifies_the_exact_bytes() {
+        let (dir, roots) = fixture("digest", 0);
+        let before = roots
+            .inspect("ok.pcap")
+            .expect("metadata")
+            .content_hash
+            .expect("hash");
+        // Writing the same bytes through a different name must not look like a
+        // different capture.
+        write_capture(&dir, "copy.pcap", PCAP, &[0; 64]);
+        let copy = roots
+            .inspect("copy.pcap")
+            .expect("metadata")
+            .content_hash
+            .expect("hash");
+        assert_eq!(copy, before);
+        // One changed byte is a different input, even at the same size.
+        let mut mutated = vec![0u8; 64];
+        mutated[63] = 1;
+        write_capture(&dir, "ok.pcap", PCAP, &mutated);
+        let changed = roots
+            .inspect("ok.pcap")
+            .expect("metadata")
+            .content_hash
+            .expect("hash");
+        assert_ne!(changed.hex, before.hex);
+        assert_eq!(
+            changed.hex,
+            "79b8e85391a163dd576023530818c94cbb4b6174d310496b9a210b85125af0ed"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -483,6 +601,24 @@ mod tests {
             error.kind(),
             pcap_ports::AnalysisErrorKind::UnsupportedFormat
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file larger than the internal chunk exercises the streaming path.
+    #[test]
+    fn large_captures_are_hashed_block_by_block() {
+        let (dir, roots) = fixture("large", 0);
+        let body: Vec<u8> = (0..200_000u32).map(|index| (index % 251) as u8).collect();
+        write_capture(&dir, "big.pcap", PCAP, &body);
+        let mut reference = sha256::Sha256::new();
+        reference.update(&PCAP);
+        reference.update(&body);
+        let hash = roots
+            .inspect("big.pcap")
+            .expect("metadata")
+            .content_hash
+            .expect("hash");
+        assert_eq!(hash.hex, reference.finalize());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

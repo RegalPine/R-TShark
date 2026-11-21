@@ -1,0 +1,23 @@
+{
+  "sample_id": "PCAP-TEST-027",
+  "file_name": "tcp-failed-handshake.pcap",
+  "category": "tcp",
+  "format": "PCAP",
+  "description": "Three SYN re-transmissions that never draw a SYN-ACK from the peer",
+  "source": "synthesized by tests/fixtures/synth.rs::failed_handshake, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": ["Ethernet", "IPv4", "TCP"],
+  "expected_packets": 3,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": ["connection-establishment-timeout"],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "d9f01380ada27434c47b62d202957f04e9863d7b388d21ef887e8abc8aaaaac5",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "Three SYN segments spaced one second apart from the same source with no response anywhere in the capture. The transport state machine must report the connection attempt as never established (SYN with no SYN-ACK), which is the fact PCAP-PLAN-001 A1.7 relies on; the anomaly label is a stable name the A3 threshold engine will consume later. Local extension identifier continuing the PCAP-TEST-025 pattern. Cross-reference: sample.yaml document tcp-failed-handshake-001."
+}

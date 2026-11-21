@@ -59,6 +59,19 @@ pub enum FieldRole {
     TcpFlags,
     Retransmission,
     OutOfOrder,
+    /// IP protocol number, from `ip.proto` or `ipv6.nxt`.
+    NetworkProtocol,
+    TimeToLive,
+    TcpSequence,
+    TcpAcknowledgement,
+    TcpPayloadLength,
+    TcpWindowSize,
+    UdpLength,
+    /// Any column that proves the engine dissected DNS on this record; batch A1
+    /// only needs the protocol's existence, not its fields (PCAP-SD-002 §8.7).
+    DnsEvidence,
+    TlsEvidence,
+    HttpEvidence,
     Info,
 }
 
@@ -94,6 +107,24 @@ pub const SUMMARY_FIELDS: &[FieldSpec] = &[
     field("tcp.flags", FieldRole::TcpFlags),
     field("tcp.analysis.retransmission", FieldRole::Retransmission),
     field("tcp.analysis.out_of_order", FieldRole::OutOfOrder),
+    // Observation columns (PCAP-SD-002 §4.3): the standardized layers need the
+    // network protocol number, lifetime, raw sequence space and window, none of
+    // which a summary record carried. Relative sequence numbers are deliberately
+    // not requested: the transport layer derives them from the observed ISN.
+    field("ip.proto", FieldRole::NetworkProtocol),
+    field("ipv6.nxt", FieldRole::NetworkProtocol),
+    field("ip.ttl", FieldRole::TimeToLive),
+    field("tcp.seq_raw", FieldRole::TcpSequence),
+    field("tcp.ack_raw", FieldRole::TcpAcknowledgement),
+    field("tcp.len", FieldRole::TcpPayloadLength),
+    field("tcp.window_size_value", FieldRole::TcpWindowSize),
+    field("udp.length", FieldRole::UdpLength),
+    field("dns.id", FieldRole::DnsEvidence),
+    field("dns.flags", FieldRole::DnsEvidence),
+    field("dns.qry.name", FieldRole::DnsEvidence),
+    field("tls.handshake.type", FieldRole::TlsEvidence),
+    field("http.request.method", FieldRole::HttpEvidence),
+    field("http.response.code", FieldRole::HttpEvidence),
     // The summary column is not a packet field: TShark only exposes it through
     // the virtual column name, and asking for `frame.info` makes the engine
     // reject the whole invocation.
@@ -132,7 +163,9 @@ pub fn validate_filter(filter: &str) -> Result<(), AnalysisError> {
 pub struct TsharkCommandSpec {
     pub source: std::path::PathBuf,
     pub output: OutputFormat,
-    pub fields: &'static [FieldSpec],
+    /// Columns to request. A vector rather than a slice because the observation
+    /// pipeline hands the engine only the fields it probed the engine supports.
+    pub fields: Vec<FieldSpec>,
     pub record_limit: Option<u64>,
     pub filter: Option<String>,
 }
@@ -149,10 +182,27 @@ impl TsharkCommandSpec {
             source: source.to_path_buf(),
             output,
             fields: if output == OutputFormat::Fields {
-                SUMMARY_FIELDS
+                SUMMARY_FIELDS.to_vec()
             } else {
-                &[]
+                Vec::new()
             },
+            record_limit,
+            filter,
+        }
+    }
+
+    /// Standardized observation scan: always columnar, because EK describes a
+    /// packet block rather than one row per requested field.
+    pub fn observation(
+        source: &Path,
+        record_limit: Option<u64>,
+        filter: Option<String>,
+        fields: Vec<FieldSpec>,
+    ) -> Self {
+        Self {
+            source: source.to_path_buf(),
+            output: OutputFormat::Fields,
+            fields,
             record_limit,
             filter,
         }
@@ -163,7 +213,7 @@ impl TsharkCommandSpec {
         Self {
             source: source.to_path_buf(),
             output: OutputFormat::Fields,
-            fields: INFO_FIELDS,
+            fields: INFO_FIELDS.to_vec(),
             record_limit,
             filter: None,
         }
@@ -174,10 +224,16 @@ impl TsharkCommandSpec {
         Self {
             source: source.to_path_buf(),
             output: OutputFormat::Json,
-            fields: &[],
+            fields: Vec::new(),
             record_limit: None,
             filter: Some(format!("frame.number == {frame_number}")),
         }
+    }
+
+    /// Arguments that ask the engine for its machine-readable field table, the
+    /// only reliable way to learn which fields this installation knows (§4.3).
+    pub fn fields_probe() -> Vec<OsString> {
+        vec![OsString::from("-G"), OsString::from("fields")]
     }
 
     /// Builds the argument vector, validating the parts that came from a client.
@@ -194,7 +250,7 @@ impl TsharkCommandSpec {
         if self.output == OutputFormat::Fields {
             args.push(OsString::from("-E"));
             args.push(OsString::from("separator=/t"));
-            for spec in self.fields {
+            for spec in &self.fields {
                 if !is_allowed_field(spec.name) {
                     return Err(AnalysisError::Internal(format!(
                         "field {} is not on the adapter whitelist",
@@ -239,15 +295,29 @@ const ALLOWED_FIELDS: &[&str] = &[
     "eth.dst",
     "ip.src",
     "ip.dst",
+    "ip.proto",
+    "ip.ttl",
     "ipv6.src",
     "ipv6.dst",
+    "ipv6.nxt",
     "tcp.srcport",
     "tcp.dstport",
     "tcp.flags",
+    "tcp.seq_raw",
+    "tcp.ack_raw",
+    "tcp.len",
+    "tcp.window_size_value",
     "tcp.analysis.retransmission",
     "tcp.analysis.out_of_order",
     "udp.srcport",
     "udp.dstport",
+    "udp.length",
+    "dns.id",
+    "dns.flags",
+    "dns.qry.name",
+    "tls.handshake.type",
+    "http.request.method",
+    "http.response.code",
 ];
 
 #[cfg(test)]
@@ -314,12 +384,83 @@ mod tests {
                 "-e",
                 "tcp.analysis.out_of_order",
                 "-e",
+                "ip.proto",
+                "-e",
+                "ipv6.nxt",
+                "-e",
+                "ip.ttl",
+                "-e",
+                "tcp.seq_raw",
+                "-e",
+                "tcp.ack_raw",
+                "-e",
+                "tcp.len",
+                "-e",
+                "tcp.window_size_value",
+                "-e",
+                "udp.length",
+                "-e",
+                "dns.id",
+                "-e",
+                "dns.flags",
+                "-e",
+                "dns.qry.name",
+                "-e",
+                "tls.handshake.type",
+                "-e",
+                "http.request.method",
+                "-e",
+                "http.response.code",
+                "-e",
                 "_ws.col.Info",
                 "-c",
                 "10"
             ],
             "the argument vector is part of the adapter contract"
         );
+    }
+
+    #[test]
+    fn the_observation_request_keeps_only_the_columns_the_engine_knows() {
+        let kept: Vec<FieldSpec> = SUMMARY_FIELDS
+            .iter()
+            .copied()
+            .filter(|spec| spec.name != "ip.ttl" && spec.name != "dns.id")
+            .collect();
+        let args = TsharkCommandSpec::observation(Path::new("a.pcap"), Some(4), None, kept)
+            .build()
+            .expect("valid observation command");
+        let text: Vec<String> = args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(text.windows(2).any(|w| w == ["-T", "fields"]));
+        for dropped in ["ip.ttl", "dns.id"] {
+            assert!(
+                !text.iter().any(|arg| arg == dropped),
+                "{dropped} was filtered out but still requested"
+            );
+        }
+        assert!(text.iter().any(|arg| arg == "tcp.seq_raw"));
+        // Filtering never smuggles an off-whitelist name into the arguments.
+        let hostile = vec![field("frame.comment", FieldRole::Info)];
+        assert_eq!(
+            TsharkCommandSpec::observation(Path::new("a.pcap"), None, None, hostile)
+                .build()
+                .expect_err("a non-whitelisted column is an adapter bug")
+                .kind(),
+            pcap_ports::AnalysisErrorKind::Internal
+        );
+    }
+
+    #[test]
+    fn the_field_table_probe_asks_the_engine_without_a_capture() {
+        let args = TsharkCommandSpec::fields_probe();
+        let text: Vec<String> = args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(text, ["-G", "fields"]);
     }
 
     #[test]
@@ -406,6 +547,35 @@ mod tests {
                 .expect_err("zero limit is refused"),
             AnalysisError::InvalidArgument("packet limit must be greater than zero".into())
         );
+    }
+
+    /// The observation pipeline reads columns by position, so the field table
+    /// and the whitelist have to stay the same size and order.
+    #[test]
+    fn the_summary_field_table_covers_every_observation_layer() {
+        let names: Vec<&str> = SUMMARY_FIELDS.iter().map(|spec| spec.name).collect();
+        for required in [
+            "frame.number",
+            "frame.cap_len",
+            "ip.src",
+            "ipv6.src",
+            "ip.proto",
+            "ip.ttl",
+            "tcp.seq_raw",
+            "tcp.ack_raw",
+            "tcp.len",
+            "tcp.window_size_value",
+            "udp.length",
+            "dns.id",
+            "tls.handshake.type",
+            "http.request.method",
+        ] {
+            assert!(names.contains(&required), "{required} is not requested");
+        }
+        // Relative sequence numbers stay out: the transport layer computes them.
+        assert!(!names.contains(&"tcp.seq"));
+        assert!(!names.contains(&"tcp.ack"));
+        assert_eq!(names.len(), SUMMARY_FIELDS.len());
     }
 
     #[test]

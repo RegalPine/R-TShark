@@ -265,6 +265,69 @@ pub struct PacketDetailData {
     pub completeness: String,
 }
 
+/// Round-trip-time statistics a flow measured, absent when nothing was
+/// measurable (Karn-filtered ambiguity and zero-window exclusions are counted
+/// rather than silently dropped).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RttRow {
+    pub samples: u64,
+    pub min_micros: Option<u64>,
+    pub max_micros: Option<u64>,
+    pub mean_micros: Option<u64>,
+    pub excluded_ambiguous: u64,
+    pub excluded_zero_window: u64,
+}
+
+/// Behaviour facts the observation pipeline measured for a flow, PCAP-PLAN-001
+/// §4-A1.11 compatible extension: absent until the deployment wires an
+/// observation adapter.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct FlowBehaviourRow {
+    pub retransmissions: u64,
+    pub out_of_order_packets: u64,
+    pub duplicate_ack_runs: u64,
+    pub duplicate_acknowledgements: u64,
+    pub duplicate_runs_at_threshold: u64,
+    pub zero_window_runs: u64,
+    pub zero_window_micros: u64,
+    pub window_full_packets: u64,
+    /// Handshake outcome name (`Established`/`Refused`/`Timeout`/…), read
+    /// straight off the state machine; never a conclusion the engine drew.
+    pub outcome: String,
+    /// Handshake duration in microseconds, only when both SYN and its answer
+    /// were observed.
+    pub syn_ack_duration_micros: Option<u64>,
+    pub rtt: RttRow,
+    /// Statements about what the observation pipeline could not measure.
+    pub observation_limits: Vec<String>,
+}
+
+/// Capture quality the observation pipeline measured on the whole scope,
+/// PCAP-PLAN-001 §4-A1.11 compatible extension.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct CaptureQualityRow {
+    pub truncated_records: u64,
+    pub parse_failures: u64,
+    pub mapping_issues: u64,
+    pub validation_issues: u64,
+    pub one_way_flows: u64,
+    pub midstream_starts: u64,
+    /// Interface-reported drops, `null` when the source never exposed them
+    /// (SD-002 §8.6 forbids inventing them).
+    pub interface_drops: Option<u64>,
+}
+
+/// UDP pseudo-session activity measured through the observation pipeline.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct UdpSummaryRow {
+    pub pairs: usize,
+    pub windows: usize,
+    pub bidirectional_pairs: usize,
+    pub folded_datagrams: u64,
+    pub refused_datagrams: u64,
+    pub released_windows: u64,
+}
+
 /// `traffic_get_statistics` payload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct StatisticsData {
@@ -288,6 +351,14 @@ pub struct StatisticsData {
     pub records_processed: u64,
     pub records_failed: u64,
     pub termination_reason: String,
+    /// Capture quality from the observation pipeline; omitted until a
+    /// deployment wires one, keeping the pre-A1.11 payload byte-for-byte.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture_quality: Option<CaptureQualityRow>,
+    /// Statements about the observation limits that applied. Empty vector
+    /// when the deployment never reached an observation path.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub observation_limits: Vec<String>,
 }
 
 /// One bidirectional flow.
@@ -301,6 +372,10 @@ pub struct FlowRow {
     pub a_to_b: ComponentRow,
     pub b_to_a: ComponentRow,
     pub aggregate: ComponentRow,
+    /// Behaviour facts the transport pipeline measured for this flow, only
+    /// when the deployment wired an observation adapter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behaviour: Option<FlowBehaviourRow>,
 }
 
 /// Flow analysis payload, shared by the task result and its resource.
@@ -320,6 +395,11 @@ pub struct FlowData {
     pub records_processed: u64,
     pub records_failed: u64,
     pub termination_reason: String,
+    /// Statements about the observation limits that applied to every flow.
+    /// Empty when no observation port was wired, so the pre-A1.11 shape is
+    /// preserved byte-for-byte.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub observation_limits: Vec<String>,
 }
 
 /// One observed TCP conversation.
@@ -372,6 +452,12 @@ pub struct SessionData {
     pub records_processed: u64,
     pub records_failed: u64,
     pub termination_reason: String,
+    /// UDP pseudo-session activity observed on the scope; absent when no
+    /// observation adapter was wired or no UDP traffic reached it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp: Option<UdpSummaryRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub observation_limits: Vec<String>,
 }
 
 /// `flow_analyze` and `session_analyze` payload: the accepted task.
