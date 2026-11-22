@@ -13,11 +13,11 @@
   "expected_sessions": 1,
   "expected_anomalies": [],
   "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
-  "sha256": "19430f920a20d5055e62ba4f08ea36bd840c72903b58d1b183d992470306d18f",
+  "sha256": "bf7ba68ff184e9703e25047d26e8f0752a1d546637865a4a0efbc3e19dd30434",
   "tolerances": {
     "packets": 0,
     "flows": 0,
     "sessions": 0
   },
-  "notes": "PCAP-PLAN-001 A2.8 http-keepalive fixture. Two exchanges on one connection, FIFO pairing."
+  "notes": "PCAP-PLAN-001 A2.8 http-keepalive fixture. Two exchanges on one connection, FIFO pairing. A3.13: both pair and complete inside the shipped budgets, so the sample promises no anomaly; every sequence number is derived from the header plus payload length the generator actually writes for that record, which is what keeps PCAP-RULE-TCP-006 from reading a hole where the sample has none."
 }

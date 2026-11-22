@@ -5,6 +5,7 @@
 //! unchecked: addresses are parsed, timestamps are parsed and re-rendered, and
 //! the composed expression is measured against the same budget as any other.
 pub mod capture;
+pub mod evidence;
 pub mod flow;
 pub mod packet;
 pub mod session;

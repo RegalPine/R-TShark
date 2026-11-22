@@ -5,10 +5,11 @@
 //! state machine and the cancellation token. Because the body passes that token
 //! to the engine port, cancelling a task is what makes the engine's child
 //! process be terminated and reaped rather than abandoned.
+use crate::detection::AnomalyService;
 use crate::execution::registry::{TaskRegistry, TaskReport, TaskResult};
 use crate::services::flow::{FlowAnalysis, FlowService};
 use crate::services::session::{SessionAnalysis, SessionService};
-use pcap_contracts::{FlowRequest, SessionRequest};
+use pcap_contracts::{AnomalyRequest, FlowRequest, SessionRequest};
 use pcap_ports::AnalysisError;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +25,7 @@ pub struct TaskService {
     registry: Arc<TaskRegistry>,
     flows: Arc<FlowService>,
     sessions: Arc<SessionService>,
+    anomalies: Arc<AnomalyService>,
 }
 
 impl TaskService {
@@ -31,11 +33,13 @@ impl TaskService {
         registry: Arc<TaskRegistry>,
         flows: Arc<FlowService>,
         sessions: Arc<SessionService>,
+        anomalies: Arc<AnomalyService>,
     ) -> Self {
         Self {
             registry,
             flows,
             sessions,
+            anomalies,
         }
     }
 
@@ -59,6 +63,23 @@ impl TaskService {
         let task_id = self.registry.start(move |cancel, progress| async move {
             let analysis = sessions.run(&request, cancel, Some(&progress)).await?;
             Ok(analysis.completion())
+        })?;
+        Ok(TaskAccepted { task_id })
+    }
+
+    /// Accepts an anomaly detection run and starts it.
+    ///
+    /// Detection is a task like the aggregations are: it reads the whole scope
+    /// before it can state anything, and a client that cancels it mid-flight
+    /// leaves the reading's partial facts behind rather than a verdict (§6.4).
+    pub fn start_anomalies(&self, request: AnomalyRequest) -> Result<TaskAccepted, AnalysisError> {
+        // The names a client sent are resolved here, so an unknown protocol or
+        // anomaly type is refused at once instead of after a whole reading.
+        let request = crate::detection::DetectionRequest::from_request(&request)?;
+        let anomalies = Arc::clone(&self.anomalies);
+        let task_id = self.registry.start(move |cancel, progress| async move {
+            let detection = anomalies.run(&request, cancel, Some(&progress)).await?;
+            Ok(detection.completion())
         })?;
         Ok(TaskAccepted { task_id })
     }
@@ -101,6 +122,14 @@ pub fn sessions_of(report: &TaskReport) -> Option<Arc<SessionAnalysis>> {
     }
 }
 
+/// Anomalies of a finished detection task.
+pub fn anomalies_of(report: &TaskReport) -> Option<Arc<crate::detection::DetectionOutcome>> {
+    match report.result.as_ref() {
+        Some(TaskResult::Anomalies(outcome)) => Some(Arc::clone(outcome)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,7 +153,8 @@ mod tests {
         TaskService::new(
             Arc::new(TaskRegistry::new()),
             Arc::new(FlowService::new(analyzer.clone())),
-            Arc::new(SessionService::new(analyzer)),
+            Arc::new(SessionService::new(analyzer.clone())),
+            Arc::new(AnomalyService::new(analyzer, crate::support::rule_set())),
         )
     }
 

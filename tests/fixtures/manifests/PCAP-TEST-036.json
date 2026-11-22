@@ -11,13 +11,13 @@
   "expected_packets": 5,
   "expected_flows": 1,
   "expected_sessions": 1,
-  "expected_anomalies": [],
-  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "expected_anomalies": ["TLS_HANDSHAKE_INCOMPLETE"],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
   "sha256": "1625fa7cc37ef592dcb866d3a48268cf6128a3dcc746770d16e3496a7f544745",
   "tolerances": {
     "packets": 0,
     "flows": 0,
     "sessions": 0
   },
-  "notes": "PCAP-PLAN-001 A2.8 tls-handshake fixture. SNI example.com, TLS 1.2 ServerHello."
+  "notes": "PCAP-PLAN-001 A2.8 tls-handshake fixture. SNI example.com, TLS 1.2 ServerHello. A3.13: the reading saw a ServerHello and no completion record, so PCAP-RULE-TLS-001 reports §9.1's \"ServerHello 后中断\" case; the capture ended inside the handshake, so the claim is stated as limited rather than conclusive."
 }

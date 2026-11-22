@@ -34,8 +34,26 @@ pub mod task;
 pub mod timeline;
 pub mod transport;
 
-pub use anomaly::rule::{RuleGroup, RuleId, RuleIdError, RuleVersion};
+pub use anomaly::category::{AnomalyCategory, AnomalyType, UnknownAnomalyType};
+pub use anomaly::confidence::{Confidence, ConfidenceFactor, ConfidencePolicy, SeverityPolicy};
+pub use anomaly::counter_evidence::{CounterEvidence, CounterEvidenceImpact};
+pub use anomaly::dedup::{AnomalyDeduplicationKey, TimeBucket, TimeBucketWidth};
+pub use anomaly::entity::{Anomaly, AnomalyEntityReference, AnomalyId};
+pub use anomaly::finding::{
+    AnomalyAttributes, AnomalyFinding, AttributeValue, FindingId, FindingQuality, RuleHit,
+};
+pub use anomaly::lifecycle::{AnomalyLifecycle, AnomalyLifecycleState};
+pub use anomaly::relation::{AnomalyRelation, AnomalyRelationType};
+pub use anomaly::rule::{
+    DetectionRule, InvalidRuleVersion, ObservationRequirement, ObservationType, ObservationWindow,
+    RuleExecutionScope, RuleGroup, RuleId, RuleIdError, RuleInput, RuleTarget, RuleVersion,
+};
+pub use anomaly::rules::{
+    DetectionResourcePolicy, DetectionThresholds, DnsThresholds, HttpThresholds,
+    PerformanceThresholds, ResourcePolicyError, RuleTuningSnapshot, TcpThresholds, TlsThresholds,
+};
 pub use anomaly::severity::{InvalidSeverity, Severity};
+pub use anomaly::timeout::{TimeoutDetector, TimeoutKind, TimeoutVerdict};
 pub use capture::model::{
     CaptureFormat, CaptureResource, CaptureSource, ContentHash, HashAlgorithm,
 };
@@ -44,9 +62,10 @@ pub use capture::quality::{
 };
 pub use diagnosis::confidence::{ConfidenceLevel, ValidationStatus};
 pub use error::DomainError;
+pub use evidence::model::{DerivationInfo, Evidence, EvidenceLimitation, EvidenceRole};
 pub use evidence::reference::{
     EvidenceId, EvidenceQuality, EvidenceRef, EvidenceSourceRef, EvidenceType, ExchangeEvidence,
-    ProtocolEvidenceType,
+    PacketReference, ProtocolEvidenceType,
 };
 pub use exchange::dns::{
     DnsCorrelationKey, DnsExchange, DnsRetryClassification, DnsTransactionTable,

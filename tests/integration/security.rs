@@ -15,8 +15,8 @@ use futures::{StreamExt, TryStreamExt};
 use pcap_adapter_filesystem::{AuthorizedAnalyzer, CaptureRoots};
 use pcap_adapter_tshark::{OutputFormat, TsharkAdapter, TsharkCommandSpec};
 use pcap_application::{
-    CaptureService, FlowService, PacketService, RequestScope, SessionService, TaskRegistry,
-    TaskService, MAX_FILTER_BYTES,
+    AnomalyService, CaptureService, FlowService, PacketService, RequestScope, SessionService,
+    TaskRegistry, TaskService, MAX_FILTER_BYTES,
 };
 use pcap_contracts::{CaptureRequest, FlowRequest, PacketPageRequest};
 use pcap_domain::{CaptureSource, TaskStatus};
@@ -26,6 +26,15 @@ use pcap_ports::{
 };
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
+
+/// A detector over the same authorized engine, so a task service built here has
+/// the four collaborators the binary wires rather than three.
+fn detector(analyzer: Arc<dyn PacketAnalyzer>) -> Arc<AnomalyService> {
+    let rules = pcap_infrastructure::RuleRegistry::builtin()
+        .resolve(&pcap_infrastructure::DetectionConfig::default())
+        .expect("the built-in rule table resolves under default settings");
+    Arc::new(AnomalyService::new(analyzer, Arc::new(rules)))
+}
 
 /// A capture root holding the committed samples, plus the scripted engine that
 /// answers whatever a scan asks of it.
@@ -531,11 +540,12 @@ async fn a_full_task_registry_refuses_instead_of_abandoning_a_task() {
     let analyzer = Arc::new(AuthorizedAnalyzer::new(roots, Arc::new(adapter)));
     let summary: Arc<dyn PacketAnalyzer> = Arc::clone(&analyzer) as _;
     let flows = Arc::new(FlowService::new(summary.clone()));
-    let sessions = Arc::new(SessionService::new(summary));
+    let sessions = Arc::new(SessionService::new(Arc::clone(&summary)));
     let tasks = Arc::new(TaskService::new(
         Arc::new(TaskRegistry::with_limits(1, Duration::from_millis(2_000))),
         flows,
         sessions,
+        detector(summary),
     ));
     let request = || FlowRequest::new(basic(&boundary).display().to_string());
 
@@ -578,11 +588,12 @@ async fn a_cancelled_task_leaves_no_engine_process() {
     let analyzer = Arc::new(AuthorizedAnalyzer::new(roots, Arc::new(adapter)));
     let summary: Arc<dyn PacketAnalyzer> = Arc::clone(&analyzer) as _;
     let flows = Arc::new(FlowService::new(summary.clone()));
-    let sessions = Arc::new(SessionService::new(summary));
+    let sessions = Arc::new(SessionService::new(Arc::clone(&summary)));
     let tasks = Arc::new(TaskService::new(
         Arc::new(TaskRegistry::with_limits(4, Duration::from_secs(5))),
         flows,
         sessions,
+        detector(summary),
     ));
 
     let accepted = tasks

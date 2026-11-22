@@ -11,7 +11,7 @@
   "expected_packets": 6,
   "expected_flows": 1,
   "expected_sessions": 1,
-  "expected_anomalies": ["tcp-retransmission"],
+  "expected_anomalies": ["TCP_RETRANSMISSION"],
   "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
   "sha256": "24adf30a7948f442041b15cbc79c5ae8645916800db3b05c5e275c018d143aa5",
   "tolerances": {
@@ -19,5 +19,5 @@
     "flows": 0,
     "sessions": 0
   },
-  "notes": "After a completed handshake the client offers a segment at sequence X, receives no acknowledgement, then re-offers the same bytes at sequence X once more before the server acknowledges. The second record must be reported as a retransmission by the A1.8 behaviour reducer using the self-computed sequence space; the engine `tcp.analysis.retransmission` field is captured only as corroboration. Local extension identifier continuing the PCAP-TEST-025 pattern. Cross-reference: sample.yaml document tcp-retransmission-001."
+  "notes": "After a completed handshake the client offers a segment at sequence X, receives no acknowledgement, then re-offers the same bytes at sequence X once more before the server acknowledges. The second record must be reported as a retransmission by the A1.8 behaviour reducer using the self-computed sequence space; the engine `tcp.analysis.retransmission` field is captured only as corroboration. A3's PCAP-RULE-TCP-003 turns that fact into TCP_RETRANSMISSION and, as section 7.3 demands, states it as an observed behaviour rather than proof of a loss. Local extension identifier continuing the PCAP-TEST-025 pattern. Cross-reference: sample.yaml document tcp-retransmission-001."
 }

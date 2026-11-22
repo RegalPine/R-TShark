@@ -1,0 +1,30 @@
+{
+  "sample_id": "PCAP-TEST-048",
+  "file_name": "dns-refused.pcap",
+  "category": "dns",
+  "format": "PCAP",
+  "description": "A query answered with RCODE 5 (REFUSED) after 50 ms",
+  "source": "synthesized by tests/fixtures/synth.rs::dns_refused, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [
+    "Ethernet",
+    "IPv4",
+    "UDP",
+    "DNS"
+  ],
+  "expected_packets": 2,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [
+    "DNS_REFUSED"
+  ],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "6b41a4e6592e45d206f727c097490af1c755497d89fb6bec06ab8c4216e4a03e",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "A policy refusal rather than a failure to resolve: the server answered immediately and said no. Section 8.5 assigns it its own anomaly type so a report does not read it as a name that does not exist. Cross-reference: sample.yaml document dns-refused-001."
+}

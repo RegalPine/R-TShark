@@ -1,4 +1,4 @@
-//! The nine tools of the first-phase tool set.
+//! The eleven tools of the first-phase tool set.
 //!
 //! A handler does exactly three things: turn raw arguments into a contract
 //! request, hand it to the use case with a cancellation token, and render the
@@ -6,15 +6,17 @@
 //! same use case serves a tool call and a resource read, and a bound the server
 //! enforces is stated once, in the bounds the composition root supplied.
 use crate::dto::{
-    ApiError, CaptureInfoArgs, Coverage, FlowArgs, PacketDetailArgs, PacketPageArgs, RequestShell,
-    SessionArgs, StatisticsArgs, TaskAcceptedData, TaskArgs, TimeRangeArgs,
+    AnomalyArgs, AnomalyData, ApiError, CaptureInfoArgs, Coverage, EvidenceArgs, FlowArgs,
+    PacketDetailArgs, PacketPageArgs, RequestShell, SessionArgs, StatisticsArgs, TaskAcceptedData,
+    TaskArgs, TimeRangeArgs,
 };
 use crate::mapper::{self, error};
 use crate::PcapMcp;
 use pcap_application::TaskAccepted;
 use pcap_contracts::{
-    CaptureRequest, EndpointSelector, FlowRequest, PacketDetailRequest, PacketPageRequest,
-    PageRequest, SessionRequest, StatisticsRequest, TimeRange,
+    AnomalyRequest, CaptureRequest, EndpointSelector, EvidenceRequest, FlowRequest,
+    PacketDetailRequest, PacketPageRequest, PageRequest, SessionRequest, StatisticsRequest,
+    TimeRange,
 };
 use pcap_ports::AnalysisError;
 use rmcp::{
@@ -245,6 +247,63 @@ impl PcapMcp {
         }
         answer
     }
+
+    /// MCP-T10: protocol anomaly detection over a scope, accepted as a task.
+    #[tool(
+        description = "Start a task that judges the capture against the built-in detection rules and reports protocol anomalies. Returns the task identifier immediately; the anomalies, summary and coverage are read from the task result resource once it finishes, and stay null until rules have judged."
+    )]
+    async fn anomaly_detect(&self, Parameters(args): Parameters<AnomalyArgs>) -> Rendered {
+        let shell = RequestShell::new();
+        let subject = args.capture_id.clone();
+        let partner = args.endpoint.clone();
+        let request = AnomalyRequest::new(subject.clone())
+            .with_filter(args.display_filter)
+            .with_time_range(window(args.time_range))
+            .with_endpoint(selector(partner.clone()))
+            .with_protocols(args.protocols.unwrap_or_default())
+            .with_anomaly_types(args.anomaly_types.unwrap_or_default())
+            .with_profile(args.profile)
+            .with_record_limit(args.record_limit)
+            .with_top_n(args.top_n);
+        // A name the detector cannot act on is refused here, before any record
+        // is read, rather than answered with a clean-looking empty report.
+        let accepted = self.handlers().tasks.start_anomalies(request);
+        self.answer(
+            "anomaly_detect",
+            &shell,
+            &subject,
+            partner.as_deref(),
+            &accepted,
+            |task| (Coverage::unmeasured("unknown"), pending_detection(task)),
+        )
+        .await
+    }
+
+    /// MCP-T11: one piece of evidence a conclusion cited, read back.
+    #[tool(
+        description = "Read back the evidence an anomaly cited: its frame locator, whether that reference still resolves in the capture, and - only when asked for and re-readable - the frame's decoded tree and the conclusions resting on it."
+    )]
+    async fn evidence_get(&self, Parameters(args): Parameters<EvidenceArgs>) -> Rendered {
+        let shell = RequestShell::new();
+        let subject = args.evidence_id.clone();
+        let request = EvidenceRequest::new(subject.clone())
+            .with_packet_details(args.include_packet_details.unwrap_or(false))
+            .with_protocol_fields(args.include_protocol_fields.unwrap_or(false))
+            .with_related_events(args.include_related_events.unwrap_or(false));
+        let wants_related = request.include_related_events;
+        let outcome = self
+            .handlers()
+            .evidence
+            .read(&request, CancellationToken::new())
+            .await;
+        self.answer("evidence_get", &shell, &subject, None, &outcome, |answer| {
+            (
+                mapper::evidence_coverage(answer),
+                mapper::evidence(answer, wants_related),
+            )
+        })
+        .await
+    }
 }
 
 impl crate::PcapMcp {
@@ -389,6 +448,31 @@ fn accepted_row(task: &TaskAccepted, kind: &'static str) -> TaskAcceptedData {
         task_id: task.task_id.clone(),
         status: "running".to_owned(),
         kind: kind.to_owned(),
+    }
+}
+
+/// What `anomaly_detect` answers when it accepts: the task, and the report it
+/// has not produced yet.
+///
+/// The three report sections stay `null` rather than empty lists. Nothing has
+/// been judged at this point, and an empty anomaly list would claim an absence
+/// the run has not earned (PCAP-SD-005 §18.2).
+fn pending_detection(task: &TaskAccepted) -> AnomalyData {
+    AnomalyData {
+        task_id: task.task_id.clone(),
+        status: "running".to_owned(),
+        kind: "anomalies".to_owned(),
+        anomalies: None,
+        summary: None,
+        coverage: None,
+        limitations: vec![
+            format!(
+                "the detection has been accepted but has judged nothing yet, so read the report \
+                 from pcap://tasks/{}/result",
+                task.task_id
+            ),
+            "anomalies, summary and coverage are null, not empty: no rule has reported".to_owned(),
+        ],
     }
 }
 

@@ -1,0 +1,29 @@
+{
+  "sample_id": "PCAP-TEST-046",
+  "file_name": "tcp-window-full.pcap",
+  "category": "tcp",
+  "format": "PCAP",
+  "description": "A 100-byte receive window that the sender fills and then tries to write past",
+  "source": "synthesized by tests/fixtures/synth.rs::tcp_window_full, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [
+    "Ethernet",
+    "IPv4",
+    "TCP"
+  ],
+  "expected_packets": 6,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [
+    "TCP_WINDOW_FULL"
+  ],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "0cf92853b7614bb7c5c45167411ab44907a45ecd167bafb7e8669108bd7d9450",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "The server advertises window 100 in its SYN-ACK; the client sends exactly 100 bytes and then 20 more before any further acknowledgement. Section 7.9 calls that a full window rather than a zero window: the receiver never closed its buffer, the sender simply ran out of granted space. Cross-reference: sample.yaml document tcp-window-full-001."
+}

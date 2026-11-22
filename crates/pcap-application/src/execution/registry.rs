@@ -28,6 +28,10 @@ pub enum TaskResult {
     Flows(Arc<FlowAnalysis>),
     /// TCP session aggregation over the requested scope.
     Sessions(Arc<SessionAnalysis>),
+    /// Rule-driven anomaly detection over the facts the transport and exchange
+    /// pipelines finished, kept whole so `evidence_get` can still resolve a
+    /// citation the report issued.
+    Anomalies(Arc<crate::detection::DetectionOutcome>),
 }
 
 /// What a task produced before it stopped.

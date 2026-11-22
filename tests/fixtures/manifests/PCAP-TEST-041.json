@@ -11,13 +11,13 @@
   "expected_packets": 5,
   "expected_flows": 1,
   "expected_sessions": 1,
-  "expected_anomalies": [],
-  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "expected_anomalies": ["HTTP_SERVER_ERROR"],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
   "sha256": "5f4b6a7ff16332ea70e16277c012ba1d1b28f9d4f0ebdcc109a67697bf48008d",
   "tolerances": {
     "packets": 0,
     "flows": 0,
     "sessions": 0
   },
-  "notes": "PCAP-PLAN-001 A2.8 http-error fixture. Status code 500, error body."
+  "notes": "PCAP-PLAN-001 A2.8 http-error fixture. Status code 500, error body. A3.13: PCAP-RULE-HTTP-005 reports the 5xx as the fact about that one response section 10.5 asks for, not as a determined root cause, and section 13.4 keeps a single 5xx out of a high severity."
 }

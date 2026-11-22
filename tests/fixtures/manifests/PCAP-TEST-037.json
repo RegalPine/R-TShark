@@ -11,13 +11,13 @@
   "expected_packets": 5,
   "expected_flows": 1,
   "expected_sessions": 1,
-  "expected_anomalies": [],
-  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "expected_anomalies": ["TLS_ALERT", "TLS_HANDSHAKE_INCOMPLETE"],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
   "sha256": "ec5d164ee4a67c07cfcf1c21ede85ebedfa1a670f3761bcc52a802803360c536",
   "tolerances": {
     "packets": 0,
     "flows": 0,
     "sessions": 0
   },
-  "notes": "PCAP-PLAN-001 A2.8 tls-alert fixture. Alert level 2 fatal, description 40 handshake_failure."
+  "notes": "PCAP-PLAN-001 A2.8 tls-alert fixture. Alert level 2 fatal, description 40 handshake_failure. A3.13: PCAP-RULE-TLS-003 reports the visible alert and PCAP-RULE-TLS-001 the handshake it stopped, which section 9.1 lists as its own case. The observation layer carries the alert record but not its level and description, so the alert finding is Partial, and PCAP-RULE-TLS-004 stays unjudged: section 9.4 forbids reading a negotiation failure out of what is missing."
 }

@@ -299,7 +299,7 @@ file: encrypted-tls13.pcap
 category: tls
 format: pcap
 description: TCP 3-way plus ClientHello plus ServerHello TLS1.3 plus encrypted AppData
-sha256: 2edf5e8de08ad9a84e1d9b38a5120ed50478a0dff259a34e9ae42bbc6769a61d
+sha256: 77794f36b2b1f815c7b18a49fc162f9804bb20b4ecccd8ca089f09c440b0fa73
 size_bytes: 602
 expected:
   packet_count: 6
@@ -367,10 +367,211 @@ file: http-keepalive.pcap
 category: http
 format: pcap
 description: Single TCP flow carrying two request/response pairs over keep-alive
-sha256: 19430f920a20d5055e62ba4f08ea36bd840c72903b58d1b183d992470306d18f
+sha256: bf7ba68ff184e9703e25047d26e8f0752a1d546637865a4a0efbc3e19dd30434
 size_bytes: 668
 expected:
   packet_count: 7
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+    - HTTP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: tcp-fast-retransmission-001
+file: tcp-fast-retransmission.pcap
+category: tcp
+format: pcap
+description: Three duplicate acknowledgements answered by re-sending the unacknowledged segment
+sha256: cb3d2ed0e7e0fd2b52137c684bf1de54c366c208a40392310ca63c327d51600e
+size_bytes: 784
+expected:
+  packet_count: 10
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: tcp-out-of-order-001
+file: tcp-out-of-order.pcap
+category: tcp
+format: pcap
+description: Segment arriving over an open sequence hole, then the segment that fills it
+sha256: e45613a01b7f799014e0c7a6f6dac9327262f6cb35b5fc3e04e1b72d695fc537
+size_bytes: 644
+expected:
+  packet_count: 8
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: tcp-window-full-001
+file: tcp-window-full.pcap
+category: tcp
+format: pcap
+description: Receiver advertises 100 bytes while the sender keeps at least that much outstanding
+sha256: 0cf92853b7614bb7c5c45167411ab44907a45ecd167bafb7e8669108bd7d9450
+size_bytes: 564
+expected:
+  packet_count: 6
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: dns-servfail-001
+file: dns-servfail.pcap
+category: dns
+format: pcap
+description: DNS query for example.com A answered with SERVFAIL rcode 2
+sha256: 5920e766485de81cbeba51bfd752b8a06f418bb774bdac2c0938ff33b5d6e64a
+size_bytes: 198
+expected:
+  packet_count: 2
+  protocols:
+    - Ethernet
+    - IPv4
+    - UDP
+    - DNS
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: dns-refused-001
+file: dns-refused.pcap
+category: dns
+format: pcap
+description: DNS query for example.com A answered with REFUSED rcode 5
+sha256: 6b41a4e6592e45d206f727c097490af1c755497d89fb6bec06ab8c4216e4a03e
+size_bytes: 198
+expected:
+  packet_count: 2
+  protocols:
+    - Ethernet
+    - IPv4
+    - UDP
+    - DNS
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: dns-retry-001
+file: dns-retry.pcap
+category: dns
+format: pcap
+description: The same query twice 500 ms apart, answered once inside the slow-response budget
+sha256: fb54a61b6ccf333af386ad544584521c578e1740a56a4b189e482e12be039f58
+size_bytes: 301
+expected:
+  packet_count: 3
+  protocols:
+    - Ethernet
+    - IPv4
+    - UDP
+    - DNS
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: dns-slow-response-001
+file: dns-slow-response.pcap
+category: dns
+format: pcap
+description: DNS query answered 1.5 s later, past the 1 s slow budget and inside the 3 s timeout
+sha256: 215685d5272e8a7864c931afd9c9055f884153139eac601aec5f09cef955c8d7
+size_bytes: 214
+expected:
+  packet_count: 2
+  protocols:
+    - Ethernet
+    - IPv4
+    - UDP
+    - DNS
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: tls-handshake-timeout-001
+file: tls-handshake-timeout.pcap
+category: tls
+format: pcap
+description: ClientHello still unanswered when the observation runs past the handshake budget
+sha256: 5b682ceaa900d20066112cbed29f809fd4d9fd8629224586aaa74b79df65a6ec
+size_bytes: 446
+expected:
+  packet_count: 5
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+    - TLS
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: http-request-timeout-001
+file: http-request-timeout.pcap
+category: http
+format: pcap
+description: GET request acknowledged by the server and then unanswered for six seconds
+sha256: d4486ff793477f3c13b52f85a956a8da9d2cd8fe99c7b6945b7949409438e881
+size_bytes: 421
+expected:
+  packet_count: 5
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+    - HTTP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: http-unmatched-response-001
+file: http-unmatched-response.pcap
+category: http
+format: pcap
+description: A single server response with no request and no handshake recorded for it
+sha256: d51eebe892ee7dec0c8a5010b913034b08fb40078a4f3896272d3446131046f0
+size_bytes: 134
+expected:
+  packet_count: 1
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+    - HTTP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: http-client-error-001
+file: http-client-error.pcap
+category: http
+format: pcap
+description: TCP 3-way plus GET request answered promptly with 404 Not Found
+sha256: 9bf418333eead1e7844657bd3da8de2ae160c0543a8d767cf9a5b948bf24c6c3
+size_bytes: 467
+expected:
+  packet_count: 5
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+    - HTTP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: http-slow-over-budget-001
+file: http-slow-over-budget.pcap
+category: http
+format: pcap
+description: GET request answered 2.5 s later, past the 2 s slow budget and inside the 5 s timeout
+sha256: 46a30e603524e49b95d7b9eb2d3c6bd29cd134555e971b68d4e5646023c52ec5
+size_bytes: 462
+expected:
+  packet_count: 5
   protocols:
     - Ethernet
     - IPv4

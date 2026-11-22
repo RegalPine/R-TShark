@@ -86,6 +86,17 @@ impl PacketTimestamp {
             .saturating_add(self.nanoseconds as i64 / 1_000);
         Timestamp::micros(micros)
     }
+
+    /// The inverse of [`Self::to_timestamp`]: a microsecond reading of a
+    /// analysis-measured instant turned back into a frame stamp. Floor
+    /// division keeps the fractional part non-negative, so a pre-epoch reading
+    /// round-trips exactly as the parser's does.
+    pub const fn from_micros(micros: i64) -> Self {
+        Self {
+            seconds: micros.div_euclid(1_000_000),
+            nanoseconds: (micros.rem_euclid(1_000_000) * 1_000) as u32,
+        }
+    }
 }
 
 /// Frame-level lengths (§8.3). Stored and on-wire length are separate measured

@@ -11,13 +11,13 @@
   "expected_packets": 2,
   "expected_flows": 1,
   "expected_sessions": 1,
-  "expected_anomalies": [],
-  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "expected_anomalies": ["DNS_NXDOMAIN"],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
   "sha256": "f09b65892f6df3559ef75d52617c2f0b31e1a48c2a5e7a81ec055a4f221ed207",
   "tolerances": {
     "packets": 0,
     "flows": 0,
     "sessions": 0
   },
-  "notes": "PCAP-PLAN-001 A2.8 dns-nxdomain fixture. Transaction id 0x1234, rcode 3, no answer records."
+  "notes": "PCAP-PLAN-001 A2.8 dns-nxdomain fixture. Transaction id 0x1234, rcode 3, no answer records. A3.13: PCAP-RULE-DNS-002 reports the answered-as-absent name, which section 8.2 keeps a protocol fact - the anomaly says what the resolver replied, not that the lookup should have worked."
 }

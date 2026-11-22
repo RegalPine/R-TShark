@@ -12,15 +12,87 @@ use crate::execution::scan::{is_record_defect, stop_reason};
 use futures::stream::BoxStream;
 use futures::StreamExt;
 use pcap_domain::{
-    udp_datagram_of, CaptureQualityAssessment, CaptureQualityAssessor, PacketQuality,
-    TerminationReason, UdpSessionPolicy, UdpSessionTable,
+    udp_datagram_of, CaptureQualityAssessment, CaptureQualityAssessor, FlowKey, PacketQuality,
+    TcpBehaviourFact, TerminationReason, UdpSessionPolicy, UdpSessionTable,
 };
 use pcap_infrastructure::flow_registry::{FlowRegistry, FlowRegistryLimits, FlowRegistryOutcome};
 use pcap_ports::{AnalysisError, ObservationEvent};
+use std::collections::BTreeMap;
+
+/// How many behaviour facts one flow keeps for the detection rules.
+///
+/// A retransmission storm on a long-lived flow would otherwise make the run's
+/// memory grow with the packet count, while the rules that read facts judge
+/// patterns a few hundred facts already settle. Facts past the bound are
+/// counted, never silently forgotten (`observation_limits`).
+pub const MAX_FACTS_PER_FLOW: usize = 512;
 
 // ---------------------------------------------------------------------------
 // Outcome types
 // ---------------------------------------------------------------------------
+
+/// The behaviour facts the transport state emitted, kept per flow.
+///
+/// `FlowRegistry` folds a flow's state away when it releases it, and the TCP
+/// rules need the facts themselves to cite frames (§16.1), so the pipeline
+/// keeps a bounded copy beside the summaries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FlowFactBook {
+    facts: BTreeMap<FlowKey, Vec<TcpBehaviourFact>>,
+    /// Facts the per-flow bound left out, in total.
+    pub dropped: u64,
+    /// Flows the book never reached because the observation named no pair.
+    pub unattributed: u64,
+}
+
+impl FlowFactBook {
+    /// Absorbs the facts one observation produced, keeping the oldest ones.
+    pub fn observe(&mut self, flow: Option<FlowKey>, mut facts: Vec<TcpBehaviourFact>) {
+        let Some(flow) = flow else {
+            self.unattributed = self.unattributed.saturating_add(1);
+            return;
+        };
+        if facts.is_empty() {
+            return;
+        }
+        let held = self.facts.entry(flow).or_default();
+        let room = MAX_FACTS_PER_FLOW.saturating_sub(held.len());
+        if room == 0 {
+            self.dropped = self.dropped.saturating_add(facts.len() as u64);
+            return;
+        }
+        if facts.len() > room {
+            self.dropped = self
+                .dropped
+                .saturating_add(u64::try_from(facts.len() - room).unwrap_or(u64::MAX));
+            facts.truncate(room);
+        }
+        held.extend(facts);
+    }
+
+    /// The facts of one flow, empty when the book holds none.
+    pub fn get(&self, flow: &FlowKey) -> &[TcpBehaviourFact] {
+        self.facts.get(flow).map_or(&[], Vec::as_slice)
+    }
+
+    /// Flows the book carries facts for, in key order.
+    pub fn flows(&self) -> impl Iterator<Item = &FlowKey> {
+        self.facts.keys()
+    }
+
+    pub fn len(&self) -> usize {
+        self.facts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.facts.is_empty()
+    }
+
+    /// Total facts held, for a report that states how much behaviour it kept.
+    pub fn fact_count(&self) -> usize {
+        self.facts.values().map(Vec::len).sum()
+    }
+}
 
 /// Summary of the UDP pseudo-session analysis.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +129,9 @@ impl UdpAnalysisSummary {
 pub struct TransportAnalysisOutcome {
     /// Flows, their transport behaviour, and registry accounting.
     pub flows: FlowRegistryOutcome,
+    /// Behaviour facts the flows emitted, bounded per flow, kept beside the
+    /// summaries so the TCP rules can cite the frames they were derived from.
+    pub facts: FlowFactBook,
     /// Capture-level quality metrics.
     pub quality: CaptureQualityAssessment,
     /// UDP pseudo-session summary (zero pairs when the capture had no UDP).
@@ -85,6 +160,12 @@ impl TransportAnalysisOutcome {
             limits.push(format!(
                 "{} UDP activity windows were released to stay bounded",
                 self.udp.released_windows
+            ));
+        }
+        if self.facts.dropped > 0 {
+            limits.push(format!(
+                "{} behaviour facts were left out at the bound of {MAX_FACTS_PER_FLOW} per flow, so the transport rules judged the facts kept",
+                self.facts.dropped
             ));
         }
         limits
@@ -123,12 +204,14 @@ pub async fn analyse_transport(
     let mut issues: u64 = 0;
     let mut failed: u64 = 0;
     let mut stopped = None;
+    let mut facts = FlowFactBook::default();
 
     while let Some(item) = events.next().await {
         match item {
             Ok(ObservationEvent::Packet(observation)) => {
                 quality.observe(&observation);
-                registry.record(&observation);
+                let recording = registry.record(&observation);
+                facts.observe(recording.flow, recording.facts);
                 // Feed UDP datagrams to the session table.
                 if let Some(datagram) = udp_datagram_of(&observation) {
                     udp_table.observe(&datagram);
@@ -172,6 +255,7 @@ pub async fn analyse_transport(
 
     TransportAnalysisOutcome {
         flows,
+        facts,
         quality,
         udp,
         termination: stopped.unwrap_or(TerminationReason::Exhausted),

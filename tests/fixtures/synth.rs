@@ -958,8 +958,10 @@ pub fn tls_incomplete() -> Vec<u8> {
 pub fn tls13_encrypted() -> Vec<u8> {
     let ch_payload = tls_record(22, 0x0301, &tls_client_hello_body(0x0304));
     let sh_payload = tls_record(22, 0x0303, &tls_server_hello_body(0x0304));
-    // Application data (opaque encrypted payload)
+    // Application data (opaque encrypted payload), continuing the server's
+    // sequence space past the ServerHello record.
     let app_data = tls_record(23, 0x0303, &[0xAA; 32]);
+    let app_data_seq = 5_001 + u32::try_from(sh_payload.len()).expect("a bounded record");
     let mut bytes = global_header();
     bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
     bytes.extend(packet(
@@ -994,7 +996,7 @@ pub fn tls13_encrypted() -> Vec<u8> {
         BASE_SECONDS,
         120_000,
         false,
-        5_001,
+        app_data_seq,
         1_101,
         PUSH_ACK,
         &app_data,
@@ -1115,6 +1117,15 @@ pub fn http_keepalive() -> Vec<u8> {
     let req2 = b"GET /b HTTP/1.1\r\nHost: example.com\r\n\r\n";
     let resp2 = b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nb";
     let mut bytes = global_header();
+    // Each segment continues the sequence space its payload actually occupies,
+    // so the sample states a keep-alive conversation and nothing else: an
+    // announced length that did not match the payload would read at TCP level
+    // as a hole, and PCAP-RULE-TCP-006 would report ordering this sample does
+    // not show.
+    let req1_len = u32::try_from(req1.len()).expect("a bounded request");
+    let resp1_len = u32::try_from(resp1.len()).expect("a bounded response");
+    let req2_seq = 1_001 + req1_len;
+    let resp2_seq = 5_001 + resp1_len;
     // 3-way
     bytes.extend(http_client(BASE_SECONDS, 0, 1_000, 0, SYN, &[]));
     bytes.extend(http_server(
@@ -1140,7 +1151,7 @@ pub fn http_keepalive() -> Vec<u8> {
         BASE_SECONDS,
         80_000,
         5_001,
-        1_029,
+        req2_seq,
         PUSH_ACK,
         resp1,
     ));
@@ -1148,8 +1159,8 @@ pub fn http_keepalive() -> Vec<u8> {
     bytes.extend(http_client(
         BASE_SECONDS,
         100_000,
-        1_029,
-        5_046,
+        req2_seq,
+        resp2_seq,
         PUSH_ACK,
         req2,
     ));
@@ -1157,10 +1168,434 @@ pub fn http_keepalive() -> Vec<u8> {
     bytes.extend(http_server(
         BASE_SECONDS,
         150_000,
-        5_046,
-        1_057,
+        resp2_seq,
+        req2_seq + u32::try_from(req2.len()).expect("a bounded request"),
         PUSH_ACK,
         resp2,
+    ));
+    bytes
+}
+
+// ─── Anomaly scenario samples (A3.13 / PCAP-TEST-044..055) ──────────────────
+//
+// Each sample below exists because one frozen rule (PCAP-SD-005 §5.2) has a
+// phenomenon no committed capture showed yet. The bytes state that phenomenon
+// and nothing else, so the anomaly a run reports for the sample can only come
+// from the rule it was built for; `tests/integration/sample_anomalies.rs` reads
+// the files back and holds it to that promise.
+
+/// The receive buffer a window-exhaustion sample advertises, small enough that
+/// two ordinary segments fill it (PCAP-RULE-TCP-009, SD-005 §7.9).
+const SMALL_WINDOW: u16 = 100;
+
+/// tcp-fast-retransmission: a duplicate-ACK run that the sender answers by
+/// re-offering the segment the run was stuck on (§7.4).
+pub fn tcp_fast_retransmission() -> Vec<u8> {
+    let first = vec![b'A'; 20];
+    let second = vec![b'B'; 20];
+    let mut bytes = global_header();
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        10_000,
+        false,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(packet(BASE_SECONDS, 20_000, true, 1_001, 5_001, ACK, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        30_000,
+        true,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &first,
+    ));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        40_000,
+        true,
+        1_021,
+        5_001,
+        PUSH_ACK,
+        &second,
+    ));
+    // The receiver answers both segments with one acknowledgement and then
+    // repeats it three times: the run §7.4 counts has to reach the configured
+    // `duplicate_ack_threshold = 3`, and the first of the four is the ordinary
+    // answer to the first segment, so only the three that follow are duplicates.
+    for step in 0..4 {
+        bytes.extend(packet(
+            BASE_SECONDS,
+            50_000 + step * 10_000,
+            false,
+            5_001,
+            1_021,
+            ACK,
+            &[],
+        ));
+    }
+    // The sender reacts to the third duplicate by re-offering what was missing.
+    bytes.extend(packet(
+        BASE_SECONDS,
+        100_000,
+        true,
+        1_021,
+        5_001,
+        PUSH_ACK,
+        &second,
+    ));
+    bytes
+}
+
+/// tcp-out-of-order: a segment that jumps over an open hole, then the segment
+/// that closes it (§7.6).
+pub fn tcp_out_of_order() -> Vec<u8> {
+    let before = vec![b'A'; 20];
+    let after = vec![b'C'; 20];
+    let missing = vec![b'B'; 20];
+    let mut bytes = global_header();
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        10_000,
+        false,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(packet(BASE_SECONDS, 20_000, true, 1_001, 5_001, ACK, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        30_000,
+        true,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &before,
+    ));
+    // 1021..1041 never appears before this one, so the hole is open.
+    bytes.extend(packet(
+        BASE_SECONDS,
+        40_000,
+        true,
+        1_041,
+        5_001,
+        PUSH_ACK,
+        &after,
+    ));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        50_000,
+        true,
+        1_021,
+        5_001,
+        PUSH_ACK,
+        &missing,
+    ));
+    bytes.extend(packet(BASE_SECONDS, 60_000, false, 5_001, 1_061, ACK, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        70_000,
+        true,
+        1_061,
+        5_001,
+        FIN_ACK,
+        &[],
+    ));
+    bytes
+}
+
+/// tcp-window-full: the receiver advertises 100 bytes and the sender keeps at
+/// least that much outstanding (§7.9).
+pub fn tcp_window_full() -> Vec<u8> {
+    let filled = vec![b'X'; 100];
+    let beyond = vec![b'Y'; 20];
+    let mut bytes = global_header();
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    // The SYN-ACK is where the small buffer is announced.
+    bytes.extend(packet_w(
+        BASE_SECONDS,
+        10_000,
+        false,
+        5_000,
+        1_001,
+        SYN_ACK,
+        SMALL_WINDOW,
+        &[],
+    ));
+    bytes.extend(packet(BASE_SECONDS, 20_000, true, 1_001, 5_001, ACK, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        30_000,
+        true,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &filled,
+    ));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        40_000,
+        true,
+        1_101,
+        5_001,
+        PUSH_ACK,
+        &beyond,
+    ));
+    bytes.extend(packet_w(
+        BASE_SECONDS,
+        50_000,
+        false,
+        5_001,
+        1_121,
+        ACK,
+        SMALL_WINDOW,
+        &[],
+    ));
+    bytes
+}
+
+/// One query and one answer carrying `rcode`, `delay_micros` after it. The
+/// delay is split into the two fields a pcap record header carries, because a
+/// `ts_usec` above 999_999 is not a timestamp.
+fn dns_answered(rcode: u8, delay_micros: u32) -> Vec<u8> {
+    let query = dns_query(0x1234);
+    let response = dns_response(0x1234, rcode);
+    let mut bytes = global_header();
+    bytes.extend(udp_packet(
+        BASE_SECONDS,
+        0,
+        CLIENT,
+        SERVER,
+        DNS_CLIENT_PORT,
+        DNS_SERVER_PORT,
+        &query,
+    ));
+    bytes.extend(udp_packet(
+        BASE_SECONDS + delay_micros / 1_000_000,
+        delay_micros % 1_000_000,
+        SERVER,
+        CLIENT,
+        DNS_SERVER_PORT,
+        DNS_CLIENT_PORT,
+        &response,
+    ));
+    bytes
+}
+
+/// dns-servfail: the answer says the server failed to serve (§8.3).
+pub fn dns_servfail() -> Vec<u8> {
+    dns_answered(2, 50_000)
+}
+
+/// dns-refused: the answer says the query was refused (§8.4).
+pub fn dns_refused() -> Vec<u8> {
+    dns_answered(5, 50_000)
+}
+
+/// dns-retry: the same query twice, 500 ms apart, then one answer. The reply
+/// stays inside the slow-response budget so only the repeat is a finding
+/// (§8.5, §8.6).
+pub fn dns_retry() -> Vec<u8> {
+    let query = dns_query(0x1234);
+    let response = dns_response(0x1234, 0);
+    let mut bytes = global_header();
+    bytes.extend(udp_packet(
+        BASE_SECONDS,
+        0,
+        CLIENT,
+        SERVER,
+        DNS_CLIENT_PORT,
+        DNS_SERVER_PORT,
+        &query,
+    ));
+    bytes.extend(udp_packet(
+        BASE_SECONDS,
+        500_000,
+        CLIENT,
+        SERVER,
+        DNS_CLIENT_PORT,
+        DNS_SERVER_PORT,
+        &query,
+    ));
+    // The single answer arrives 700 ms after the first query: inside the
+    // configured DNS slow-response bound, so the retry rule is the only one
+    // with a phenomenon here.
+    bytes.extend(udp_packet(
+        BASE_SECONDS,
+        700_000,
+        SERVER,
+        CLIENT,
+        DNS_SERVER_PORT,
+        DNS_CLIENT_PORT,
+        &response,
+    ));
+    bytes
+}
+
+/// dns-slow-response: an answer that took 1.5 s, past the 1 s slow budget and
+/// inside the 3 s timeout (§8.6).
+pub fn dns_slow_response() -> Vec<u8> {
+    dns_answered(0, 1_500_000)
+}
+
+/// tls-handshake-timeout: a ClientHello that is still unanswered when the
+/// observation has run past the handshake budget (§9.2). The closing record is
+/// six seconds after the hello, so the wait is measured, not assumed.
+pub fn tls_handshake_timeout() -> Vec<u8> {
+    let hello = tls_record(22, 0x0301, &tls_client_hello_body(0x0303));
+    let mut bytes = global_header();
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        10_000,
+        false,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(packet(BASE_SECONDS, 20_000, true, 1_001, 5_001, ACK, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        30_000,
+        true,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &hello,
+    ));
+    // Nothing answers the hello; the only later record is an acknowledgement.
+    bytes.extend(packet(BASE_SECONDS + 6, 0, false, 5_001, 1_101, ACK, &[]));
+    bytes
+}
+
+/// The request line and host header one HTTP sample sends.
+fn http_request(path: &str) -> Vec<u8> {
+    let mut request = format!("GET {path} HTTP/1.1\r\n").into_bytes();
+    request.extend_from_slice(b"Host: example.com\r\n\r\n");
+    request
+}
+
+/// http-request-timeout: a request that is never answered, observed past the
+/// response budget (§10.1).
+pub fn http_request_timeout() -> Vec<u8> {
+    let request = http_request("/api/silent");
+    let answered = 1_001 + u32::try_from(request.len()).expect("a short request");
+    let mut bytes = global_header();
+    bytes.extend(http_client(BASE_SECONDS, 0, 1_000, 0, SYN, &[]));
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        10_000,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(http_client(BASE_SECONDS, 20_000, 1_001, 5_001, ACK, &[]));
+    bytes.extend(http_client(
+        BASE_SECONDS,
+        30_000,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &request,
+    ));
+    // The server acknowledges the request and then produces nothing for six
+    // seconds, which is past the five second response budget.
+    bytes.extend(http_server(BASE_SECONDS + 6, 0, 5_001, answered, ACK, &[]));
+    bytes
+}
+
+/// http-unmatched-response: a response with no request and no handshake in the
+/// file, the shape §10.3 reserves for a one-sided capture.
+pub fn http_unmatched_response() -> Vec<u8> {
+    let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+    let mut bytes = global_header();
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        0,
+        5_001,
+        1_001,
+        PUSH_ACK,
+        response,
+    ));
+    bytes
+}
+
+/// http-client-error: a 404 answered promptly (§10.4).
+pub fn http_client_error() -> Vec<u8> {
+    let request = http_request("/missing");
+    let response = b"HTTP/1.1 404 Not Found\r\nContent-Length: 5\r\n\r\nnope";
+    let mut bytes = global_header();
+    bytes.extend(http_client(BASE_SECONDS, 0, 1_000, 0, SYN, &[]));
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        10_000,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(http_client(BASE_SECONDS, 20_000, 1_001, 5_001, ACK, &[]));
+    bytes.extend(http_client(
+        BASE_SECONDS,
+        30_000,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &request,
+    ));
+    let answered = 1_001 + u32::try_from(request.len()).expect("a short request");
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        90_000,
+        5_001,
+        answered,
+        PUSH_ACK,
+        response,
+    ));
+    bytes
+}
+
+/// http-slow-over-budget: an answer that took 2.5 s, past the 2 s slow budget
+/// and inside the 5 s timeout, the case `http-slow-response.pcap` (500 ms)
+/// cannot show (§10.6).
+pub fn http_slow_over_budget() -> Vec<u8> {
+    let request = http_request("/slow/over");
+    let response = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone";
+    let mut bytes = global_header();
+    bytes.extend(http_client(BASE_SECONDS, 0, 1_000, 0, SYN, &[]));
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        10_000,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(http_client(BASE_SECONDS, 20_000, 1_001, 5_001, ACK, &[]));
+    bytes.extend(http_client(
+        BASE_SECONDS,
+        30_000,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &request,
+    ));
+    let answered = 1_001 + u32::try_from(request.len()).expect("a short request");
+    bytes.extend(http_server(
+        BASE_SECONDS + 2,
+        530_000,
+        5_001,
+        answered,
+        PUSH_ACK,
+        response,
     ));
     bytes
 }
@@ -1278,6 +1713,67 @@ pub fn fixtures() -> Vec<Fixture> {
             id: "http-keepalive-001",
             file: "http-keepalive.pcap",
             bytes: http_keepalive(),
+        },
+        // ─── A3 anomaly scenario samples (PCAP-TEST-044..055) ────────────────
+        Fixture {
+            id: "tcp-fast-retransmission-001",
+            file: "tcp-fast-retransmission.pcap",
+            bytes: tcp_fast_retransmission(),
+        },
+        Fixture {
+            id: "tcp-out-of-order-001",
+            file: "tcp-out-of-order.pcap",
+            bytes: tcp_out_of_order(),
+        },
+        Fixture {
+            id: "tcp-window-full-001",
+            file: "tcp-window-full.pcap",
+            bytes: tcp_window_full(),
+        },
+        Fixture {
+            id: "dns-servfail-001",
+            file: "dns-servfail.pcap",
+            bytes: dns_servfail(),
+        },
+        Fixture {
+            id: "dns-refused-001",
+            file: "dns-refused.pcap",
+            bytes: dns_refused(),
+        },
+        Fixture {
+            id: "dns-retry-001",
+            file: "dns-retry.pcap",
+            bytes: dns_retry(),
+        },
+        Fixture {
+            id: "dns-slow-response-001",
+            file: "dns-slow-response.pcap",
+            bytes: dns_slow_response(),
+        },
+        Fixture {
+            id: "tls-handshake-timeout-001",
+            file: "tls-handshake-timeout.pcap",
+            bytes: tls_handshake_timeout(),
+        },
+        Fixture {
+            id: "http-request-timeout-001",
+            file: "http-request-timeout.pcap",
+            bytes: http_request_timeout(),
+        },
+        Fixture {
+            id: "http-unmatched-response-001",
+            file: "http-unmatched-response.pcap",
+            bytes: http_unmatched_response(),
+        },
+        Fixture {
+            id: "http-client-error-001",
+            file: "http-client-error.pcap",
+            bytes: http_client_error(),
+        },
+        Fixture {
+            id: "http-slow-over-budget-001",
+            file: "http-slow-over-budget.pcap",
+            bytes: http_slow_over_budget(),
         },
     ]
 }
@@ -1564,8 +2060,8 @@ mod tests {
         let list = fixtures();
         assert_eq!(
             list.len(),
-            22,
-            "four original plus seven behaviour plus eleven exchange samples"
+            34,
+            "four original plus seven behaviour plus eleven exchange plus twelve anomaly samples"
         );
         let mut names: Vec<&str> = list.iter().map(|fixture| fixture.file).collect();
         names.sort_unstable();

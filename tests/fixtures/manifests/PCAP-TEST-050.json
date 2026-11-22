@@ -1,0 +1,30 @@
+{
+  "sample_id": "PCAP-TEST-050",
+  "file_name": "dns-slow-response.pcap",
+  "category": "dns",
+  "format": "PCAP",
+  "description": "A correct answer that takes 1.5 s, past the configured 1 s DNS bound",
+  "source": "synthesized by tests/fixtures/synth.rs::dns_slow_response, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [
+    "Ethernet",
+    "IPv4",
+    "UDP",
+    "DNS"
+  ],
+  "expected_packets": 2,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [
+    "DNS_SLOW_RESPONSE"
+  ],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "215685d5272e8a7864c931afd9c9055f884153139eac601aec5f09cef955c8d7",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "NOERROR after 1.5 s against dns.slow_response_threshold_ms = 1000 in config/default.toml. The response is complete and correct, so the finding is a performance deviation and section 13.4 keeps its severity advisory. Cross-reference: sample.yaml document dns-slow-response-001."
+}

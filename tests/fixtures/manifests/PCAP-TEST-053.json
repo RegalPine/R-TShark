@@ -1,0 +1,31 @@
+{
+  "sample_id": "PCAP-TEST-053",
+  "file_name": "http-unmatched-response.pcap",
+  "category": "http",
+  "format": "PCAP",
+  "description": "A complete HTTP response with no matching request anywhere in the capture",
+  "source": "synthesized by tests/fixtures/synth.rs::http_unmatched_response, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [
+    "Ethernet",
+    "IPv4",
+    "TCP",
+    "HTTP"
+  ],
+  "expected_packets": 1,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [
+    "CAPTURE_INCOMPLETE",
+    "HTTP_UNMATCHED_RESPONSE"
+  ],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "d51eebe892ee7dec0c8a5010b913034b08fb40078a4f3896272d3446131046f0",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "One record: HTTP/1.1 200 with a two-byte body, on a connection this capture never saw a request on. Section 10.3 forbids blaming the server for a pairing this observation cannot see, so the finding is stated as an unmatched response about the observation, and section 14 keeps its confidence bounded. PCAP-RULE-CAP-001 adds CAPTURE_INCOMPLETE for the same reason: the capture begins inside an already-running conversation, so its setup is outside the evidence by construction. Cross-reference: sample.yaml document http-unmatched-response-001."
+}

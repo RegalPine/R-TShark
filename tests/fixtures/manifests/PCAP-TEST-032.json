@@ -11,7 +11,7 @@
   "expected_packets": 3,
   "expected_flows": 1,
   "expected_sessions": 1,
-  "expected_anomalies": ["one-way-capture"],
+  "expected_anomalies": ["CAPTURE_INCOMPLETE", "TCP_HANDSHAKE_INCOMPLETE"],
   "expected_diagnostic_status": "PARTIAL_ANALYSIS",
   "sha256": "5cfe273e5bb378d4e4e7b071018da0794f760531c30448c37e875dbe31ee5fb3",
   "tolerances": {
@@ -19,5 +19,5 @@
     "flows": 0,
     "sessions": 0
   },
-  "notes": "Three client-side segments — SYN, a data PUSH/ACK and a FIN/ACK — with nothing from the peer. The A1.1 capture assessor must flag the flow as one-way and mark the observation as starting away from a handshake; conclusions about RTT or loss are withheld, so the honest status is PARTIAL_ANALYSIS. Local extension identifier continuing the PCAP-TEST-025 pattern. Cross-reference: sample.yaml document tcp-one-way-001."
+  "notes": "Three client-side segments - SYN, a data PUSH/ACK and a FIN/ACK - with nothing from the peer. The A1.1 capture assessor must flag the flow as one-way and mark the observation as starting away from a handshake; conclusions about RTT or loss are withheld, so the honest status is PARTIAL_ANALYSIS. A3 states the same boundary: PCAP-RULE-TCP-002 reports the unanswered SYN as TCP_HANDSHAKE_INCOMPLETE, and PCAP-RULE-CAP-001 reports CAPTURE_INCOMPLETE as a limited claim, because a one-way capture cannot show what the peer did. Local extension identifier continuing the PCAP-TEST-025 pattern. Cross-reference: sample.yaml document tcp-one-way-001."
 }

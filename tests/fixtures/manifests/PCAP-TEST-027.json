@@ -11,7 +11,7 @@
   "expected_packets": 3,
   "expected_flows": 1,
   "expected_sessions": 1,
-  "expected_anomalies": ["connection-establishment-timeout"],
+  "expected_anomalies": ["CAPTURE_INCOMPLETE", "TCP_HANDSHAKE_INCOMPLETE", "TCP_RETRANSMISSION"],
   "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
   "sha256": "d9f01380ada27434c47b62d202957f04e9863d7b388d21ef887e8abc8aaaaac5",
   "tolerances": {
@@ -19,5 +19,5 @@
     "flows": 0,
     "sessions": 0
   },
-  "notes": "Three SYN segments spaced one second apart from the same source with no response anywhere in the capture. The transport state machine must report the connection attempt as never established (SYN with no SYN-ACK), which is the fact PCAP-PLAN-001 A1.7 relies on; the anomaly label is a stable name the A3 threshold engine will consume later. Local extension identifier continuing the PCAP-TEST-025 pattern. Cross-reference: sample.yaml document tcp-failed-handshake-001."
+  "notes": "Three SYN segments spaced one second apart from the same source with no response anywhere in the capture. The transport state machine must report the connection attempt as never established (SYN with no SYN-ACK), which is the fact PCAP-PLAN-001 A1.7 relies on. A3 reads the same three records three ways: PCAP-RULE-TCP-001 sees the segment at the connection's sequence anchor observed again, PCAP-RULE-TCP-002 sees a SYN nothing answered inside the 300ms the capture watched, and PCAP-RULE-CAP-001 sees only one side of the handshake, which SD-005 section 17 states as a capture-coverage limitation rather than a verdict. Local extension identifier continuing the PCAP-TEST-025 pattern. Cross-reference: sample.yaml document tcp-failed-handshake-001."
 }

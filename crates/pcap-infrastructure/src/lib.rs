@@ -6,14 +6,21 @@
 //! the process talks to its operator ([`AppConfig::init_logging`], which never
 //! writes to stdout, because stdout is the protocol channel), and how much flow
 //! state one analysis may hold ([`flow_registry`], the resource bound of
-//! PCAP-SD-003 §15.7~§15.8).
+//! PCAP-SD-003 §15.7~§15.8), and the detection side tables that turn
+//! `[detection]` configuration into a rule set and keep a finding's citations
+//! re-checkable ([`detection`], PCAP-SD-005 §5, PCAP-SD-011 §5).
 pub mod configuration;
+pub mod detection;
 pub mod flow_registry;
 
 use serde::Deserialize;
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 pub use configuration::{ConfigurationError, Overrides, Statement};
+pub use detection::{
+    EffectiveSetting, FindingIndex, MemoryArtifactStore, MemoryEvidenceRepository, RegistryError,
+    RuleRegistry, RuleSet, BUILTIN_RULE_COUNT, DEFAULT_RULE_SET_VERSION,
+};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -165,8 +172,11 @@ pub struct PerformanceDetectionConfig {
 }
 /// Detection engine execution bounds (PCAP-SD-005 §19.1, referenced by §12.1).
 ///
-/// A3.2 and A5.8 together decide the numbers, so every bound stays unset until
-/// then. `maximum_execution_duration_ms` carries §19.1's
+/// Read by A3.2: a key left unset falls back to the initial value §21 publishes
+/// inside `pcap_domain::DetectionResourcePolicy`, so the run is always bounded
+/// and only the bounds an operator chose differ from that. A key set to zero is
+/// refused at resolve time, because a zero bound would forbid every result
+/// rather than bound one. `maximum_execution_duration_ms` carries §19.1's
 /// `maximum_execution_duration: Duration`, which TOML cannot write.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -706,14 +716,18 @@ mod tests {
         );
         assert_eq!(config.resources.mcp_default_list_limit, 50);
         assert_eq!(config.resources.mcp_max_list_limit, 500);
-        // PCAP-SD-005 §12: the knobs exist, no threshold was invented for them.
+        // PCAP-SD-005 §12: the knobs are active, and only the numbers
+        // PCAP-REQ-005 §11 states are written; the rest stay untuned.
         assert_eq!(config.detection.rule_set_version, "");
         assert!(config.detection.enabled_rules.is_empty());
         assert!(config.detection.rules.is_empty());
+        assert_eq!(config.detection.tcp.duplicate_ack_threshold, Some(3));
         assert_eq!(config.detection.tcp.retransmission_rate_threshold, None);
-        assert_eq!(config.detection.dns.udp_timeout_ms, None);
-        assert_eq!(config.detection.tls.handshake_timeout_ms, None);
-        assert_eq!(config.detection.http.response_timeout_ms, None);
+        assert_eq!(config.detection.dns.udp_timeout_ms, Some(3000));
+        assert_eq!(config.detection.dns.slow_response_threshold_ms, Some(1000));
+        assert_eq!(config.detection.tls.handshake_timeout_ms, Some(5000));
+        assert_eq!(config.detection.http.response_timeout_ms, Some(5000));
+        assert_eq!(config.detection.http.slow_response_threshold_ms, Some(2000));
         assert_eq!(config.detection.performance.minimum_payload_bytes, None);
         assert!(config.detection.dns.enable_retry_detection);
         assert!(config.detection.http.report_4xx);
@@ -733,6 +747,8 @@ mod tests {
         assert!(config.reliability.preserve_partial_results);
         assert_eq!(config.artifacts.root, PathBuf::from("./var/artifacts"));
         assert!(config.artifacts.isolate_per_task);
+        assert!(config.artifacts.cleanup_on_completion);
+        assert_eq!(config.artifacts.max_task_disk_bytes, 4 * 1024 * 1024 * 1024);
         // PCAP-SD-007 §16.3.
         assert_eq!(config.report.max_timeline_events, 10_000);
         assert_eq!(config.report.max_findings, 100);

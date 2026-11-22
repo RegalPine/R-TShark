@@ -5,11 +5,15 @@
 //! a timestamp is rendered as UTC, a refusal is classified by error variant and
 //! never by its message text, and coverage travels with the numbers it qualifies.
 use crate::dto::{
-    CaptureInfoData, CaptureQualityRow, CategoryRow, ComponentRow, Coverage, Definitions,
-    DnsExchangeRow, FlowData, FlowRow, HttpExchangeRow, PacketDetailData, PacketPageData,
-    PacketRow, Pagination, ProtocolFieldRow, ProtocolLayerRow, ScopeRow, SessionBreakdownRow,
-    SessionData, SessionRow, StatisticsData, TaskAcceptedData, TaskProgressRow, TaskResultData,
-    TaskStatusData, TimeWindowRow, TlsExchangeRow, Totals, UdpSummaryRow,
+    AnomalyRelationRow, AnomalyRow, CaptureInfoData, CaptureQualityRow, CategoryRow, ComponentRow,
+    ConfidenceRow, CountRow, CounterEvidenceRow, Coverage, Definitions, DerivationRow,
+    DetectionCoverageData, DetectionSettingsData, DetectionSummaryData, DnsExchangeRow,
+    EvidenceData, EvidenceReferenceRow, EvidenceRow, FindingRow, FlowData, FlowRow,
+    HttpExchangeRow, PacketDetailData, PacketPageData, PacketRow, Pagination, ProtocolFieldRow,
+    ProtocolLayerRow, ProvenanceRow, RelatedAnomalyRow, RuleCoverageRow, ScopeRow,
+    SessionBreakdownRow, SessionData, SessionRow, StatisticsData, TaskAcceptedData,
+    TaskProgressRow, TaskResultData, TaskStatusData, TimeWindowRow, TlsExchangeRow, Totals,
+    TraceabilityRow, UdpSummaryRow,
 };
 use pcap_application::{
     CaptureFacts, FlowAnalysis, PacketPage, SessionAnalysis, TaskReport, TaskResult,
@@ -466,6 +470,7 @@ pub fn kind_of(report: &TaskReport) -> &'static str {
     match report.result.as_ref() {
         Some(pcap_application::TaskResult::Flows(_)) => "flows",
         Some(pcap_application::TaskResult::Sessions(_)) => "sessions",
+        Some(pcap_application::TaskResult::Anomalies(_)) => "anomalies",
         None => "unknown",
     }
 }
@@ -503,6 +508,7 @@ fn completeness_of(report: &TaskReport) -> pcap_domain::Completeness {
     match report.result.as_ref() {
         Some(pcap_application::TaskResult::Flows(analysis)) => analysis.result.completeness,
         Some(pcap_application::TaskResult::Sessions(analysis)) => analysis.result.completeness,
+        Some(pcap_application::TaskResult::Anomalies(outcome)) => outcome.result.completeness,
         None if report.is_active() => Completeness::Unknown,
         None => Completeness::Partial,
     }
@@ -515,7 +521,7 @@ fn completeness_of(report: &TaskReport) -> pcap_domain::Completeness {
 pub fn task_page(report: &TaskReport, offset: u64, limit: u64) -> TaskResultData {
     let offset = usize::try_from(offset).unwrap_or(usize::MAX);
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    let (kind, rows, has_more) = match report.result.as_ref() {
+    let (kind, rows, has_more, extras) = match report.result.as_ref() {
         Some(TaskResult::Flows(analysis)) => {
             let (page, has_more) = analysis.page(offset, limit);
             (
@@ -525,6 +531,7 @@ pub fn task_page(report: &TaskReport, offset: u64, limit: u64) -> TaskResultData
                     .map(|row| serde_json::to_value(row).unwrap_or(Value::Null))
                     .collect(),
                 has_more,
+                ReportExtras::default(),
             )
         }
         Some(TaskResult::Sessions(analysis)) => {
@@ -536,11 +543,24 @@ pub fn task_page(report: &TaskReport, offset: u64, limit: u64) -> TaskResultData
                     .map(|row| serde_json::to_value(row).unwrap_or(Value::Null))
                     .collect(),
                 has_more,
+                ReportExtras::default(),
+            )
+        }
+        Some(TaskResult::Anomalies(outcome)) => {
+            let (page, has_more) = outcome.page(offset, limit);
+            (
+                "anomalies",
+                page.iter()
+                    .map(anomaly_row)
+                    .map(|row| serde_json::to_value(row).unwrap_or(Value::Null))
+                    .collect(),
+                has_more,
+                detection_extras(outcome, &page),
             )
         }
         // A task that produced nothing answers with an empty page and the state
         // that explains it, rather than pretending rows are simply not there yet.
-        None => ("none", Vec::new(), false),
+        None => ("none", Vec::new(), false, ReportExtras::default()),
     };
     TaskResultData {
         task_id: report.task_id.clone(),
@@ -558,7 +578,418 @@ pub fn task_page(report: &TaskReport, offset: u64, limit: u64) -> TaskResultData
         records_failed: report.progress.records_failed(),
         termination_reason: reason(report.termination),
         error: report.error.clone(),
+        summary: extras.summary,
+        coverage: extras.coverage,
+        relations: extras.relations,
+        findings: extras.findings,
+        limitations: extras.limitations,
     }
+}
+
+/// The sections only a detection report has, gathered so the other analyses
+/// keep the payload shape they had before anomalies existed.
+#[derive(Default)]
+struct ReportExtras {
+    summary: Option<DetectionSummaryData>,
+    coverage: Option<DetectionCoverageData>,
+    relations: Vec<AnomalyRelationRow>,
+    findings: Vec<FindingRow>,
+    limitations: Vec<String>,
+}
+
+/// Findings one page may carry, so a bounded page stays bounded even when an
+/// anomaly gathered a storm of findings.
+const MAX_PAGE_FINDINGS: usize = 200;
+
+/// What a detection page adds to the rows: the counts, the coverage, the
+/// relations among the listed anomalies, and the findings behind them.
+fn detection_extras(
+    outcome: &pcap_application::DetectionOutcome,
+    page: &[pcap_domain::Anomaly],
+) -> ReportExtras {
+    let mut findings = Vec::new();
+    let mut held = 0usize;
+    for finding in &outcome.findings {
+        if !page
+            .iter()
+            .any(|anomaly| anomaly.findings.contains(&finding.finding_id))
+        {
+            continue;
+        }
+        held += 1;
+        if findings.len() < MAX_PAGE_FINDINGS {
+            findings.push(finding_row(finding));
+        }
+    }
+    let mut limitations = outcome.limitations.clone();
+    if held > findings.len() {
+        limitations.push(format!(
+            "{held} finding(s) support the anomalies on this page but only {} were listed; the \
+             anomalies still name every evidence identifier they cite",
+            findings.len()
+        ));
+    }
+    ReportExtras {
+        summary: Some(detection_summary(&outcome.summary, &outcome.settings)),
+        coverage: Some(detection_coverage(&outcome.coverage)),
+        relations: outcome
+            .relations
+            .iter()
+            .filter(|relation| {
+                page.iter().any(|anomaly| {
+                    relation.source_anomaly_id == anomaly.anomaly_id
+                        || relation.target_anomaly_id == anomaly.anomaly_id
+                })
+            })
+            .map(relation_row)
+            .collect(),
+        findings,
+        limitations,
+    }
+}
+
+/// One aggregated anomaly, as a client sees it.
+pub fn anomaly_row(anomaly: &pcap_domain::Anomaly) -> AnomalyRow {
+    AnomalyRow {
+        anomaly_id: anomaly.anomaly_id.get(),
+        anomaly_type: anomaly.anomaly_type.as_str().to_owned(),
+        category: anomaly.category.as_str().to_owned(),
+        severity: anomaly.severity.as_str().to_owned(),
+        confidence: confidence_row(&anomaly.confidence),
+        lifecycle_state: anomaly.lifecycle_state.as_str().to_owned(),
+        first_observed_at: observed(anomaly.first_observed_at),
+        last_observed_at: observed(anomaly.last_observed_at),
+        affected_entities: anomaly
+            .affected_entities
+            .iter()
+            .map(pcap_domain::AnomalyEntityReference::entity_key)
+            .collect(),
+        findings: anomaly.findings.iter().map(|id| id.get()).collect(),
+        evidence: anomaly.evidence.iter().map(ToString::to_string).collect(),
+        counter_evidence: anomaly.counter_evidence.iter().map(counter_row).collect(),
+    }
+}
+
+/// One §16.5 record: what weighs against the conclusion, stated beside it.
+/// The record never replaces the finding it weighs on — the report keeps both,
+/// which is what §23.11 asks an audit trail to show.
+fn counter_row(record: &pcap_domain::CounterEvidence) -> CounterEvidenceRow {
+    CounterEvidenceRow {
+        impact: record.impact.as_str().to_owned(),
+        description: record.description.clone(),
+        evidence_id: record.evidence_id.as_ref().map(ToString::to_string),
+        reference: record.reference.as_ref().map(evidence_reference),
+    }
+}
+
+/// The band, the score that produced it and what moved it, stated apart from
+/// severity because the two judgements are independent (§13, §14).
+pub fn confidence_row(confidence: &pcap_domain::Confidence) -> ConfidenceRow {
+    ConfidenceRow {
+        level: confidence.level().as_str().to_owned(),
+        score: confidence.score(),
+        factors: confidence
+            .factors()
+            .iter()
+            .map(|factor| factor.as_str().to_owned())
+            .collect(),
+    }
+}
+
+/// One rule's numbered output, the layer that cites frames.
+pub fn finding_row(finding: &pcap_domain::AnomalyFinding) -> FindingRow {
+    FindingRow {
+        finding_id: finding.finding_id.get(),
+        rule_id: finding.rule_id.to_string(),
+        rule_version: finding.rule_version.to_string(),
+        anomaly_type: finding.anomaly_type.as_str().to_owned(),
+        severity: finding.severity.as_str().to_owned(),
+        confidence: confidence_row(&finding.confidence),
+        quality: finding.quality.as_str().to_owned(),
+        affected_entity: finding.affected_entity.entity_key(),
+        description: finding.description.clone(),
+        explanation: finding.explanation.clone(),
+        detected_at: observed(finding.detected_at),
+        observed_time_range: finding
+            .observed_time_range
+            .map(|(start, end)| TimeWindowRow {
+                start: observed(Some(start)),
+                end: observed(Some(end)),
+            }),
+        evidence: finding.evidence.iter().map(evidence_reference).collect(),
+        counter_evidence: finding.counter_evidence.iter().map(counter_row).collect(),
+        attributes: attributes(&finding.attributes),
+    }
+}
+
+/// Where one piece of evidence says to look, frames named rather than copied.
+fn evidence_reference(reference: &pcap_domain::EvidenceRef) -> EvidenceReferenceRow {
+    EvidenceReferenceRow {
+        capture_id: reference.capture_id().to_owned(),
+        packet_number: reference.packet_number(),
+        frame_range: reference.frame_range().map(|(first, last)| [first, last]),
+    }
+}
+
+fn relation_row(relation: &pcap_domain::AnomalyRelation) -> AnomalyRelationRow {
+    AnomalyRelationRow {
+        source_anomaly_id: relation.source_anomaly_id.get(),
+        target_anomaly_id: relation.target_anomaly_id.get(),
+        relation_type: relation.relation_type.as_str().to_owned(),
+    }
+}
+
+/// The rule's own numbers, keyed by the fixed vocabulary the rules use. A
+/// `null` value here means the number was not a finite ratio, never a zero.
+fn attributes(values: &pcap_domain::AnomalyAttributes) -> Value {
+    let mut object = serde_json::Map::new();
+    for key in values.keys() {
+        let Some(value) = values.get(key) else {
+            continue;
+        };
+        let rendered = match value {
+            pcap_domain::AttributeValue::Count(number) => Value::from(*number),
+            pcap_domain::AttributeValue::Micros(micros) => Value::from(*micros),
+            pcap_domain::AttributeValue::Millis(millis) => Value::from(*millis),
+            pcap_domain::AttributeValue::Bytes(bytes) => Value::from(*bytes),
+            pcap_domain::AttributeValue::Ratio(ratio) => {
+                serde_json::Number::from_f64(*ratio).map_or(Value::Null, Value::Number)
+            }
+            pcap_domain::AttributeValue::Code(code) => Value::from(*code),
+            pcap_domain::AttributeValue::Text(text) => Value::String(text.clone()),
+            pcap_domain::AttributeValue::Flag(flag) => Value::Bool(*flag),
+        };
+        object.insert(key.to_owned(), rendered);
+    }
+    Value::Object(object)
+}
+
+/// An observation stamp, rendered the way every other instant in the protocol
+/// is; a finding the capture never stamped reports `null` rather than zero.
+fn observed(at: Option<pcap_domain::PacketTimestamp>) -> Option<String> {
+    at.and_then(|at| stamp(at.to_timestamp()))
+}
+
+pub fn detection_summary(
+    summary: &pcap_application::DetectionSummary,
+    settings: &pcap_application::ConfigurationSnapshot,
+) -> DetectionSummaryData {
+    DetectionSummaryData {
+        anomalies: summary.anomalies,
+        findings: summary.findings,
+        duplicates: summary.duplicates,
+        outside_time_range: summary.outside_time_range,
+        by_severity: counted(&summary.by_severity, |level| level.as_str().to_owned()),
+        by_category: counted(&summary.by_category, |category| {
+            category.as_str().to_owned()
+        }),
+        by_type: counted(&summary.by_type, |kind| kind.as_str().to_owned()),
+        rules_executed: summary.rules_executed,
+        rules_total: summary.rules_total,
+        peak_severity: summary.peak_severity.map(|level| level.as_str().to_owned()),
+        rule_set_version: summary.rule_set_version.clone(),
+        settings: Some(detection_settings(settings)),
+    }
+}
+
+/// The configuration the findings were judged under (§23.4). Every finding
+/// already names its rule id and version; these are the rows those ids resolve
+/// to, plus the §19.1 bounds the run executed within, so a reader can tell
+/// "nothing was found" from "the bounds left something out" without re-running.
+pub fn detection_settings(
+    snapshot: &pcap_application::ConfigurationSnapshot,
+) -> DetectionSettingsData {
+    let resource = &snapshot.resource;
+    DetectionSettingsData {
+        rule_set_version: snapshot.rule_set_version.clone(),
+        rules_total: snapshot.rule_count(),
+        rules_enabled: snapshot.enabled_count(),
+        max_concurrent_rules: resource.max_concurrent_rules,
+        max_pending_findings: resource.max_pending_findings,
+        max_findings_per_entity: resource.max_findings_per_entity,
+        max_evidence_per_finding: resource.max_evidence_per_finding,
+        max_correlation_candidates: resource.max_correlation_candidates,
+        maximum_execution_duration_ms: resource.maximum_execution_duration_ms,
+    }
+}
+
+/// A tally in the order the domain already keeps it in, so the report is
+/// deterministic without the protocol layer sorting anything again.
+fn counted<K: Ord + Copy>(
+    tally: &std::collections::BTreeMap<K, usize>,
+    label: impl Fn(K) -> String,
+) -> Vec<CountRow> {
+    tally
+        .iter()
+        .map(|(kind, count)| CountRow {
+            label: label(*kind),
+            count: *count,
+        })
+        .collect()
+}
+
+/// Which rules judged and which could not, the half of the report that makes an
+/// empty anomaly list mean what it says (§18).
+pub fn detection_coverage(coverage: &pcap_application::CoverageReport) -> DetectionCoverageData {
+    DetectionCoverageData {
+        total_rules: coverage.total_rules(),
+        executed: coverage.executed(),
+        judged_clean: coverage.judged_clean(),
+        detected: coverage.detected(),
+        partially_judged: coverage.partially_judged(),
+        not_executed: coverage.not_executed(),
+        insufficient_data: coverage.insufficient_data(),
+        candidates: coverage.candidates,
+        findings: coverage.findings,
+        duplicates: coverage.duplicates,
+        ratio: coverage.ratio(),
+        statement: coverage.summary(),
+        proven_absent_types: coverage
+            .proven_absent_types()
+            .iter()
+            .map(|kind| kind.as_str().to_owned())
+            .collect(),
+        rules: coverage
+            .rules
+            .iter()
+            .map(|row| RuleCoverageRow {
+                rule_id: row.rule_id.to_string(),
+                name: row.name.clone(),
+                version: row.version.to_string(),
+                anomaly_type: row.anomaly_type.as_str().to_owned(),
+                status: row.status.as_str().to_owned(),
+                detail: row.status.detail(),
+            })
+            .collect(),
+    }
+}
+
+/// One citation read back, with only the sections the caller asked for.
+///
+/// A section that could not be filled is stated in `limitations`, never left
+/// for the caller to mistake for an empty answer.
+pub fn evidence(answer: &pcap_application::EvidenceAnswer, wants_related: bool) -> EvidenceData {
+    let recorded = &answer.evidence;
+    let mut limitations = answer.limitations.clone();
+    if wants_related {
+        limitations.push(
+            "no diagnosis run has been recorded, so no hypothesis is known to cite this evidence"
+                .to_owned(),
+        );
+    }
+    EvidenceData {
+        evidence: evidence_row(recorded),
+        traceability: traceability_row(&answer.traceability),
+        packet_references: answer
+            .packet_reference
+            .iter()
+            .map(|reference| EvidenceReferenceRow {
+                capture_id: reference.capture_id.clone(),
+                packet_number: reference.packet_number,
+                frame_range: None,
+            })
+            .collect(),
+        packet_details: answer
+            .detail
+            .as_ref()
+            .map(|tree| self::detail(&recorded.capture_id, tree)),
+        protocol_fields: answer
+            .protocol_fields
+            .iter()
+            .map(|(path, value)| ProtocolFieldRow {
+                name: path.clone(),
+                value: value.clone(),
+            })
+            .collect(),
+        related_anomalies: if wants_related {
+            answer.related.iter().map(related_row).collect()
+        } else {
+            Vec::new()
+        },
+        related_hypotheses: Vec::new(),
+        provenance: answer.provenance.as_ref().map(provenance_row),
+        limitations,
+    }
+}
+
+fn evidence_row(recorded: &pcap_domain::Evidence) -> EvidenceRow {
+    EvidenceRow {
+        evidence_id: recorded.evidence_id.to_string(),
+        capture_id: recorded.capture_id.clone(),
+        task_id: recorded.task_id.clone(),
+        evidence_type: recorded.evidence_type.as_str().to_owned(),
+        source_type: recorded.source_ref.source_type().as_str().to_owned(),
+        source_id: recorded.source_ref.referenced_id(),
+        observed_at: observed(recorded.observed_at),
+        description: recorded.description.clone(),
+        quality: recorded.quality.as_str().to_owned(),
+        admissible: recorded.is_admissible(),
+        derivation: recorded
+            .derivation
+            .as_ref()
+            .map(|derivation| DerivationRow {
+                producer: derivation.producer.clone(),
+                inputs: derivation.inputs.iter().map(ToString::to_string).collect(),
+            }),
+        limitations: recorded
+            .limitations
+            .iter()
+            .map(|limitation| limitation.reason.clone())
+            .collect(),
+    }
+}
+
+/// Whether the reference still names its object, as the store judged it and not
+/// as the protocol layer would hope (§3.4).
+fn traceability_row(resolution: &pcap_ports::SourceResolution) -> TraceabilityRow {
+    use pcap_ports::SourceResolution;
+    match resolution {
+        SourceResolution::Resolves => TraceabilityRow {
+            state: "resolves".to_owned(),
+            reason: None,
+        },
+        SourceResolution::Invalid(reason) => TraceabilityRow {
+            state: "invalid".to_owned(),
+            reason: Some(reason.clone()),
+        },
+        SourceResolution::Unverifiable(reason) => TraceabilityRow {
+            state: "unverifiable".to_owned(),
+            reason: Some(reason.clone()),
+        },
+    }
+}
+
+fn related_row(conclusion: &pcap_application::RelatedConclusion) -> RelatedAnomalyRow {
+    RelatedAnomalyRow {
+        anomaly_id: conclusion.anomaly_id,
+        anomaly_type: conclusion.anomaly_type.as_str().to_owned(),
+        severity: conclusion.severity.as_str().to_owned(),
+        finding_ids: conclusion.finding_ids.iter().map(|id| id.get()).collect(),
+        rule_ids: conclusion
+            .rule_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+    }
+}
+
+fn provenance_row(origin: &pcap_application::EvidenceProvenance) -> ProvenanceRow {
+    ProvenanceRow {
+        capture_id: origin.capture_id.clone(),
+        task_id: origin.task_id.clone(),
+        rule_ids: origin.rule_ids.iter().map(ToString::to_string).collect(),
+        rule_set_version: origin.rule_set_version.clone(),
+    }
+}
+
+/// How much of an evidence read was actually answered.
+///
+/// A reference the store could not check, or a section the caller asked for
+/// that nothing could fill, makes the answer partial: `evidence_get` never
+/// reports more certainty than the repository reached (§3.4).
+pub fn evidence_coverage(answer: &pcap_application::EvidenceAnswer) -> Coverage {
+    let settled = answer.traceability.is_established() && answer.limitations.is_empty();
+    Coverage::unmeasured(if settled { "complete" } else { "partial" })
 }
 
 #[cfg(test)]
@@ -689,5 +1120,77 @@ mod tests {
         assert_eq!(definitions.packets, pcap_domain::PACKET_DEFINITION);
         assert!(!definitions.captured_bytes.is_empty());
         assert!(!definitions.original_bytes.is_empty());
+    }
+
+    /// §23.11: what weighs against a conclusion reaches the client beside it,
+    /// with the id the run issued for the frame it cites, while the findings it
+    /// weighs on stay listed — the audit trail shows both sides.
+    #[test]
+    fn a_record_weighing_against_a_conclusion_is_rendered_beside_it() {
+        use pcap_domain::{
+            Anomaly, AnomalyEntityReference, AnomalyId, AnomalyType, Confidence, CounterEvidence,
+            CounterEvidenceImpact, EvidenceId, EvidenceRef, FindingId, Severity,
+        };
+        let mut anomaly = Anomaly::new(
+            AnomalyId::from_count(1),
+            AnomalyType::TcpRetransmission,
+            Severity::High,
+            Confidence::new(0.45, Vec::new()),
+            None,
+            AnomalyEntityReference::Capture {
+                capture_id: "a.pcap".into(),
+            },
+        );
+        anomaly.findings.push(FindingId::from_count(1));
+        anomaly
+            .evidence
+            .push(EvidenceId::new("evd-00001").expect("a valid id"));
+        anomaly.counter_evidence = vec![CounterEvidence::new(
+            CounterEvidenceImpact::RecoveryObservedLater,
+            "the handshake completed at frame 9 after the repeats",
+        )
+        .pointing_at(EvidenceRef::new("a.pcap", 9).expect("a citable frame"))];
+        anomaly.counter_evidence[0].evidence_id =
+            Some(EvidenceId::new("evd-00002").expect("a valid id"));
+        let row = anomaly_row(&anomaly);
+        assert_eq!(row.findings, vec![1], "the finding is still listed");
+        assert_eq!(
+            row.evidence,
+            vec!["evd-00001".to_owned()],
+            "and still cited"
+        );
+        assert_eq!(row.counter_evidence.len(), 1);
+        let record = &row.counter_evidence[0];
+        assert_eq!(record.impact, "recovery_observed_later");
+        assert_eq!(record.evidence_id.as_deref(), Some("evd-00002"));
+        assert_eq!(
+            record.reference.as_ref().map(|one| one.packet_number),
+            Some(9),
+            "the record names the frame a reader can ask `evidence_get` for"
+        );
+        assert_eq!(
+            record.reference.as_ref().map(|one| one.capture_id.as_str()),
+            Some("a.pcap"),
+            "and the locator stays bound to its capture"
+        );
+    }
+
+    /// A capture-wide record has no frame to hand back; the row says so by
+    /// leaving the two optional fields out rather than printing a null a client
+    /// would have to guess the meaning of.
+    #[test]
+    fn an_observation_wide_record_is_rendered_without_the_id_it_cannot_have() {
+        let row = counter_row(&pcap_domain::CounterEvidence::new(
+            pcap_domain::CounterEvidenceImpact::CaptureGapInWindow,
+            "the observation reached its last record and stopped there",
+        ));
+        assert_eq!(row.impact, "capture_gap_in_window");
+        assert_eq!(row.evidence_id, None);
+        assert_eq!(row.reference, None);
+        let rendered = serde_json::to_value(&row).expect("a row serialises");
+        assert!(
+            rendered.get("evidence_id").is_none() && rendered.get("reference").is_none(),
+            "an absent locator is skipped, not printed as null: {rendered}"
+        );
     }
 }

@@ -1,0 +1,31 @@
+{
+  "sample_id": "PCAP-TEST-044",
+  "file_name": "tcp-fast-retransmission.pcap",
+  "category": "tcp",
+  "format": "PCAP",
+  "description": "A retransmitted segment that follows three duplicate acknowledgements for the same data",
+  "source": "synthesized by tests/fixtures/synth.rs::tcp_fast_retransmission, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [
+    "Ethernet",
+    "IPv4",
+    "TCP"
+  ],
+  "expected_packets": 10,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [
+    "TCP_DUPLICATE_ACK",
+    "TCP_RETRANSMISSION",
+    "TCP_FAST_RETRANSMISSION"
+  ],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "cb3d2ed0e7e0fd2b52137c684bf1de54c366c208a40392310ca63c327d51600e",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "Two 20-byte segments leave the client, the server then answers with the same acknowledgement four times in a row - the first an ordinary answer, the three that follow the duplicate run section 7.4 counts up to the configured `duplicate_ack_threshold = 3` - and the client re-sends the unacknowledged segment. SD-005 section 7.4 reads that order, the duplicate-ack run then a retransmission, as fast retransmission rather than a plain loss, so PCAP-RULE-TCP-004, TCP-005 and TCP-003 all have their phenomenon here. Cross-reference: sample.yaml document tcp-fast-retransmission-001."
+}

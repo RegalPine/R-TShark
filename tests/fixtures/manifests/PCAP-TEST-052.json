@@ -1,0 +1,30 @@
+{
+  "sample_id": "PCAP-TEST-052",
+  "file_name": "http-request-timeout.pcap",
+  "category": "http",
+  "format": "PCAP",
+  "description": "A GET that is acknowledged at TCP level but never answered, six seconds later than the request",
+  "source": "synthesized by tests/fixtures/synth.rs::http_request_timeout, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [
+    "Ethernet",
+    "IPv4",
+    "TCP",
+    "HTTP"
+  ],
+  "expected_packets": 5,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [
+    "HTTP_REQUEST_TIMEOUT"
+  ],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "d4486ff793477f3c13b52f85a956a8da9d2cd8fe99c7b6945b7949409438e881",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "The server's TCP stack acknowledges the request bytes and no HTTP response record ever appears. Section 10.1 compares that wait against http.response_timeout_ms = 5000 with the observation reaching 6 s, so the timeout is measured, not inferred from an early capture end. Cross-reference: sample.yaml document http-request-timeout-001."
+}

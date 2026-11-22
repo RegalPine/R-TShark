@@ -10,11 +10,18 @@
 //! as the engine produces them, folds them into a bounded accumulator and
 //! reports the coverage it measured: how many records were read, how many
 //! failed to decode and why the reading stopped.
+pub mod detection;
 pub mod error;
 pub mod execution;
 pub mod services;
 
+pub use detection::{
+    AnomalyService, ConfidenceAssessor, ConfigurationSnapshot, CoverageReport, Deduplicator,
+    DetectionOutcome, DetectionRequest, DetectionSummary, EvaluationContext, EvidenceCitation,
+    RuleCoverage, RuleOutcome, RuleStatus, SeverityAssessor, SkipReason,
+};
 pub use error::{domain_error, from_domain};
+pub use execution::detection::{analyse_anomalies, count_severity};
 pub use execution::exchange::{
     analyse_exchanges, ExchangeAnalysisOutcome, ExchangeConfig, ExchangeIssue,
 };
@@ -25,14 +32,18 @@ pub use execution::registry::{
 };
 pub use execution::scan::{is_record_defect, scan, stop_reason, ScanReport};
 pub use execution::transport::{
-    analyse_transport, TransportAnalysisConfig, TransportAnalysisOutcome, UdpAnalysisSummary,
+    analyse_transport, FlowFactBook, TransportAnalysisConfig, TransportAnalysisOutcome,
+    UdpAnalysisSummary, MAX_FACTS_PER_FLOW,
 };
 pub use services::capture::{CaptureFacts, CaptureService};
+pub use services::evidence::{
+    EvidenceAnswer, EvidenceProvenance, EvidenceService, RelatedConclusion, MAX_RELATED_CONCLUSIONS,
+};
 pub use services::flow::{FlowAnalysis, FlowService};
 pub use services::packet::{PacketPage, PacketService};
 pub use services::session::{SessionAnalysis, SessionBreakdown, SessionService};
 pub use services::statistics::{StatisticsService, TrafficStatistics};
-pub use services::task::{flows_of, sessions_of, TaskAccepted, TaskService};
+pub use services::task::{anomalies_of, flows_of, sessions_of, TaskAccepted, TaskService};
 pub use services::{
     AggregateLimits, RequestScope, DEFAULT_RECORD_BUDGET, MAX_FILTER_BYTES, MAX_OFFSET,
     MAX_PAGE_WINDOW,

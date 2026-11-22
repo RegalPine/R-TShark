@@ -1,0 +1,30 @@
+{
+  "sample_id": "PCAP-TEST-055",
+  "file_name": "http-slow-over-budget.pcap",
+  "category": "http",
+  "format": "PCAP",
+  "description": "A 200 response whose first byte arrives 2.5 s after the request, past the 2 s bound",
+  "source": "synthesized by tests/fixtures/synth.rs::http_slow_over_budget, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [
+    "Ethernet",
+    "IPv4",
+    "TCP",
+    "HTTP"
+  ],
+  "expected_packets": 5,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [
+    "HTTP_SLOW_RESPONSE"
+  ],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "46a30e603524e49b95d7b9eb2d3c6bd29cd134555e971b68d4e5646023c52ec5",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "Same shape as PCAP-TEST-042 but over http.slow_response_threshold_ms = 2000 instead of under it, which is why both exist: 042 is this rule's negative case and this sample its positive one. Cross-reference: sample.yaml document http-slow-over-budget-001."
+}

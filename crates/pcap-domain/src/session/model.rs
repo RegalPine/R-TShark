@@ -59,9 +59,10 @@ impl TcpSessionKey {
 }
 
 /// How much of the handshake the capture actually shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum HandshakeStatus {
     /// No SYN was seen in either direction.
+    #[default]
     NotObserved,
     /// SYN was seen but the matching SYN/ACK never appeared.
     Incomplete,

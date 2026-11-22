@@ -1,0 +1,30 @@
+{
+  "sample_id": "PCAP-TEST-047",
+  "file_name": "dns-servfail.pcap",
+  "category": "dns",
+  "format": "PCAP",
+  "description": "A query answered with RCODE 2 (SERVFAIL) after 50 ms",
+  "source": "synthesized by tests/fixtures/synth.rs::dns_servfail, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [
+    "Ethernet",
+    "IPv4",
+    "UDP",
+    "DNS"
+  ],
+  "expected_packets": 2,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [
+    "DNS_SERVFAIL"
+  ],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "5920e766485de81cbeba51bfd752b8a06f418bb774bdac2c0938ff33b5d6e64a",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "The response answers in time, so the only deviation is the server-side failure code itself; SD-005 section 8.4 keeps SERVFAIL separate from a timeout and from NXDOMAIN, and section 13.4 keeps a single failed lookup out of a high severity. Cross-reference: sample.yaml document dns-servfail-001."
+}

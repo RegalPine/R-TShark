@@ -11,8 +11,8 @@ use crate::harness::{installed_engine, samples, temp_dir, Server};
 use std::path::Path;
 use std::time::Duration;
 
-/// The tool names the first-phase contract fixes, in no particular order.
-const TOOLS: [&str; 9] = [
+/// The tool names the phase-one contract fixes, in no particular order.
+const TOOLS: [&str; 11] = [
     "capture_get_info",
     "packet_list",
     "packet_get_detail",
@@ -20,6 +20,8 @@ const TOOLS: [&str; 9] = [
     "traffic_get_statistics",
     "flow_analyze",
     "session_analyze",
+    "anomaly_detect",
+    "evidence_get",
     "task_get_status",
     "task_cancel",
 ];
@@ -41,6 +43,20 @@ fn basic(dir: &Path) -> String {
         .join("tcp-basic.pcap")
         .display()
         .to_string()
+}
+
+/// Waits for a task to leave the running state, so a result read afterwards is
+/// a finished report rather than a page of nothing yet.
+fn await_task(server: &mut Server, task_id: &str) -> serde_json::Value {
+    for _ in 0..250 {
+        let status = server.call_tool("task_get_status", serde_json::json!({"task_id": task_id}));
+        let state = status["data"]["status"].as_str().unwrap_or_default();
+        if !matches!(state, "pending" | "running") {
+            return status;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("task {task_id} never finished");
 }
 
 /// §12.2: initialize, capability negotiation, tools/list, resources/list,
@@ -234,6 +250,94 @@ async fn a_tool_call_answers_in_the_envelope_and_refuses_in_the_same_one() {
         !log.contains("\"jsonrpc\""),
         "a protocol frame leaked into the log: {log}"
     );
+    server.disconnect();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// §12.2 with PCAP-SD-005 §18.2: `anomaly_detect` is accepted as a task whose
+/// result sections stay null until the rules have judged, and `evidence_get`
+/// refuses an unrecorded citation in the same envelope every other tool uses.
+#[tokio::test]
+async fn a_detection_is_accepted_as_a_task_and_unrecorded_evidence_is_refused() {
+    let (dir, mut server) = session("mcp-anomaly");
+    server.initialize();
+
+    let accepted = server.call_tool(
+        "anomaly_detect",
+        serde_json::json!({"capture_id": basic(&dir), "protocols": ["tcp"]}),
+    );
+    assert!(
+        accepted["success"].as_bool().unwrap_or(false),
+        "the detection was accepted: {accepted}"
+    );
+    assert_eq!(
+        accepted["data"]["kind"].as_str(),
+        Some("anomalies"),
+        "the client is told which rows to expect: {accepted}"
+    );
+    let task_id = accepted["data"]["task_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("anomaly_detect accepted no task: {accepted}"))
+        .to_owned();
+    // The red line: nothing has been judged yet, so the three result sections
+    // are absent rather than empty. An empty list would read as "no anomaly".
+    for section in ["anomalies", "summary", "coverage"] {
+        assert!(
+            accepted["data"][section].is_null(),
+            "{section} is null while the run is open, never an empty answer: {}",
+            accepted["data"]
+        );
+    }
+    assert!(
+        !accepted["data"]["limitations"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the accepted answer explains itself: {accepted}"))
+            .is_empty(),
+        "and says where the report will appear: {}",
+        accepted["data"]["limitations"]
+    );
+
+    let finished = await_task(&mut server, &task_id);
+    assert_eq!(
+        finished["data"]["status"].as_str(),
+        Some("completed"),
+        "the detection run ended: {finished}"
+    );
+    let read = server.request(
+        "resources/read",
+        serde_json::json!({"uri": format!("pcap://tasks/{task_id}/result?limit=5")}),
+    );
+    let text = read["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the detection result is readable: {read}"));
+    let report = serde_json::from_str::<serde_json::Value>(text)
+        .unwrap_or_else(|failure| panic!("the detection result is JSON ({failure}): {text}"));
+    assert_eq!(report["data"]["kind"].as_str(), Some("anomalies"));
+    // A finished run states what it judged, so an empty anomaly list is never
+    // mistaken for a proven absence.
+    let coverage = &report["data"]["coverage"];
+    assert!(
+        coverage.is_object(),
+        "the coverage is reported: {}",
+        report["data"]
+    );
+    assert!(
+        coverage["total_rules"].as_u64().unwrap_or(0) > 0,
+        "the run names the rules it could have run: {coverage}"
+    );
+
+    // An evidence identifier no analysis recorded is refused as an argument
+    // problem, in the same envelope, naming what it could not find.
+    let unknown = server.call_tool(
+        "evidence_get",
+        serde_json::json!({"evidence_id": "evidence-never-recorded"}),
+    );
+    assert_eq!(
+        unknown["error"]["code"].as_str(),
+        Some("PCAP-001"),
+        "an unrecorded citation is refused: {unknown}"
+    );
+    assert_eq!(unknown["success"], serde_json::Value::Bool(false));
     server.disconnect();
     let _ = std::fs::remove_dir_all(&dir);
 }

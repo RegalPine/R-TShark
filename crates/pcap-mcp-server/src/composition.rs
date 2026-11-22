@@ -8,11 +8,13 @@
 use pcap_adapter_filesystem::{AuthorizedAnalyzer, CaptureRoots};
 use pcap_adapter_tshark::{OutputFormat, TsharkAdapter};
 use pcap_application::{
-    AggregateLimits, CaptureService, ExchangeConfig, FlowService, PacketService, SessionService,
-    StatisticsService, TaskRegistry, TaskService, DEFAULT_CANCEL_GRACE, DEFAULT_MAX_TASKS,
-    MAX_OFFSET,
+    AggregateLimits, AnomalyService, CaptureService, EvidenceService, ExchangeConfig, FlowService,
+    PacketService, SessionService, StatisticsService, TaskRegistry, TaskService,
+    DEFAULT_CANCEL_GRACE, DEFAULT_MAX_TASKS, MAX_OFFSET,
 };
-use pcap_infrastructure::AppConfig;
+use pcap_infrastructure::{
+    AppConfig, MemoryEvidenceRepository, RegistryError, RuleRegistry, RuleSet,
+};
 use pcap_mcp::{Bounds, Handlers, PcapMcp, Services};
 use pcap_ports::{
     AnalysisError, CaptureInfoPort, CaptureMetadataReader, PacketAnalyzer, PacketDetailAnalyzer,
@@ -38,6 +40,8 @@ pub enum CompositionError {
     Authorization(#[from] AnalysisError),
     #[error("no TShark executable is configured and discovery is disabled")]
     NoEngine,
+    #[error(transparent)]
+    Rules(#[from] RegistryError),
 }
 
 /// Builds adapters, services and the protocol handler from one configuration.
@@ -78,6 +82,21 @@ pub async fn build(config: &AppConfig) -> Result<Application, CompositionError> 
             .with_limits(limits),
     );
     let captures = Arc::new(CaptureService::new(metadata).with_info_port(info_port(&analyzer)));
+    // Detection is wired the way every other use case is: the same authorized
+    // engine behind the ports, the configured `[detection]` block resolved into
+    // the rule set that judges, and one evidence store both the run writes its
+    // citations into and `evidence_get` reads them back from.
+    let evidence = Arc::new(
+        EvidenceService::new(Arc::new(MemoryEvidenceRepository::new()))
+            .with_detail_port(detail_port(&analyzer)),
+    );
+    let anomalies = Arc::new(
+        AnomalyService::new(summary_port(&analyzer), rule_set(config)?)
+            .with_observation(observe_port(&analyzer))
+            .with_exchange_config(ExchangeConfig::default())
+            .with_limits(limits)
+            .with_evidence(Arc::clone(&evidence)),
+    );
     let tasks = Arc::new(TaskService::new(
         Arc::new(TaskRegistry::with_limits(
             DEFAULT_MAX_TASKS,
@@ -85,6 +104,7 @@ pub async fn build(config: &AppConfig) -> Result<Application, CompositionError> 
         )),
         flows,
         Arc::clone(&sessions),
+        anomalies,
     ));
     let server = PcapMcp::new(Services {
         handlers: Handlers {
@@ -93,6 +113,7 @@ pub async fn build(config: &AppConfig) -> Result<Application, CompositionError> 
             captures,
             sessions,
             tasks: Arc::clone(&tasks),
+            evidence,
         },
         bounds: bounds(config),
     });
@@ -127,6 +148,25 @@ fn observe_port(
     engine: &Arc<AuthorizedAnalyzer<TsharkAdapter>>,
 ) -> Arc<dyn PacketObservationAnalyzer> {
     Arc::clone(engine) as _
+}
+
+/// Resolves `[detection]` into the rule set one run judges with.
+///
+/// A malformed rule id in the configuration is a wiring failure that stops the
+/// server rather than a rule that silently goes missing from the coverage.
+fn rule_set(config: &AppConfig) -> Result<Arc<RuleSet>, RegistryError> {
+    Ok(Arc::new(
+        RuleRegistry::builtin().resolve(&config.detection)?,
+    ))
+}
+
+/// The built-in table as an unmodified configuration resolves it.
+///
+/// The task lifecycle tests need a detector without a `[detection]` block of
+/// their own; this is the same resolution the binary performs on defaults.
+#[cfg(test)]
+pub(crate) fn builtin_rules() -> Arc<RuleSet> {
+    rule_set(&AppConfig::default()).expect("the built-in table resolves under default settings")
 }
 
 /// Constructs the engine, then asks it what it can actually do.

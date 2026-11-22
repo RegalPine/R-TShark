@@ -25,8 +25,11 @@ const TOOL_GUIDE: &str = concat!(
     "`packet_list` and `packet_search` return one page whose `has_more` was measured by reading ",
     "past the page. `packet_get_detail` returns a nested protocol tree. ",
     "`traffic_get_statistics` aggregates a scope narrowed by filter, left-closed right-open time ",
-    "window and partner. `flow_analyze` and `session_analyze` return a task identifier; rows are ",
-    "read through `pcap://tasks/{id}/result?limit=&offset=`.\n\n",
+    "window and partner. `flow_analyze`, `session_analyze` and `anomaly_detect` return a task ",
+    "identifier; rows are read through `pcap://tasks/{id}/result?limit=&offset=`. An accepted ",
+    "detection reports its anomalies, summary and coverage as `null`, because no rule has judged ",
+    "yet. `evidence_get` reads one citation back by identifier and re-decodes the frame only when ",
+    "asked.\n\n",
     "Captures are resolved inside the configured roots only. Every response carries ",
     "`{success, request_id, data, metadata, error?}` and `metadata.schema_version`.\n",
 );

@@ -116,8 +116,50 @@ pub struct SessionArgs {
 /// Reference to an accepted analysis task.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct TaskArgs {
-    #[schemars(description = "Identifier returned by flow_analyze or session_analyze")]
+    #[schemars(
+        description = "Identifier returned by flow_analyze, session_analyze or anomaly_detect"
+    )]
     pub task_id: String,
+}
+
+/// Protocol anomaly detection over a scope, accepted as a task.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct AnomalyArgs {
+    #[schemars(description = "Capture identifier: a path relative to a configured capture root")]
+    pub capture_id: String,
+    #[schemars(description = "Wireshark display filter")]
+    pub display_filter: Option<String>,
+    #[schemars(description = "Left-closed, right-open time window")]
+    pub time_range: Option<TimeRangeArgs>,
+    #[schemars(description = "Restrict to one communication partner, ip[:port]")]
+    pub endpoint: Option<String>,
+    #[schemars(
+        description = "Protocol families to judge: tcp, dns, tls, http, capture; omit for all"
+    )]
+    pub protocols: Option<Vec<String>>,
+    #[schemars(description = "Anomaly types to judge, by their documented label; omit for all")]
+    pub anomaly_types: Option<Vec<String>>,
+    #[schemars(
+        description = "Named detection profile; it selects thresholds, never which rules exist"
+    )]
+    pub profile: Option<String>,
+    #[schemars(description = "How many ranked anomalies to report")]
+    pub top_n: Option<u64>,
+    #[schemars(description = "How many records the caller agrees to have measured")]
+    pub record_limit: Option<u64>,
+}
+
+/// One piece of evidence a previous conclusion cited.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct EvidenceArgs {
+    #[schemars(description = "Evidence identifier an anomaly reported, as evd-nnnnn")]
+    pub evidence_id: String,
+    #[schemars(description = "Re-read the frame's decoded protocol tree from the engine")]
+    pub include_packet_details: Option<bool>,
+    #[schemars(description = "Flatten the re-read tree into dotted-path fields and values")]
+    pub include_protocol_fields: Option<bool>,
+    #[schemars(description = "List the conclusions and provenance that cite this evidence")]
+    pub include_related_events: Option<bool>,
 }
 
 /// Packet and byte totals of one category.
@@ -545,7 +587,7 @@ pub struct TaskStatusData {
 pub struct TaskResultData {
     pub task_id: String,
     pub status: String,
-    /// `flows` or `sessions`, so a client knows which rows to expect.
+    /// `flows`, `sessions` or `anomalies`, so a client knows which rows to expect.
     pub kind: String,
     pub items: Vec<serde_json::Value>,
     pub pagination: Pagination,
@@ -555,6 +597,291 @@ pub struct TaskResultData {
     pub termination_reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Counts a detection report prints before it lists anything; absent for
+    /// the analyses that have no such summary, keeping their payload byte-for-byte.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<DetectionSummaryData>,
+    /// Which rules judged and which could not, so an empty anomaly list is
+    /// never read as a proven absence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<DetectionCoverageData>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub relations: Vec<AnomalyRelationRow>,
+    /// The findings the listed anomalies rest on, capped and stated when the
+    /// cap binds. A finding is what cites frames, so this is the layer a client
+    /// needs to walk from a conclusion back to its evidence.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<FindingRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub limitations: Vec<String>,
+}
+
+/// How much a conclusion can be trusted, stated apart from how much it matters
+/// (PCAP-SD-005 §13, §14: two judgements, never one substituted for the other).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ConfidenceRow {
+    pub level: String,
+    pub score: f64,
+    /// What raised or lowered the band, so a reader sees why it is what it is.
+    pub factors: Vec<String>,
+}
+
+/// One aggregated anomaly: the phenomenon, not one rule's output.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct AnomalyRow {
+    pub anomaly_id: u64,
+    pub anomaly_type: String,
+    pub category: String,
+    pub severity: String,
+    pub confidence: ConfidenceRow,
+    pub lifecycle_state: String,
+    pub first_observed_at: Option<String>,
+    pub last_observed_at: Option<String>,
+    /// Typed entity keys the anomaly was observed on, as the domain renders them.
+    pub affected_entities: Vec<String>,
+    /// Findings gathered under this anomaly.
+    pub findings: Vec<u64>,
+    /// Evidence ids cited by those findings, readable through `evidence_get`.
+    pub evidence: Vec<String>,
+    /// What weighs against this conclusion (§16.5), kept beside it rather than
+    /// instead of it: the anomaly is still reported, its evaluation is what
+    /// moved, and every record stays in the report as the audit trail.
+    pub counter_evidence: Vec<CounterEvidenceRow>,
+}
+
+/// One record weighing against a conclusion (PCAP-SD-005 §16.5). `impact` is
+/// the named situation, `description` what was observed, and `evidence_id`
+/// present when a frame carries the record and readable through `evidence_get`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct CounterEvidenceRow {
+    pub impact: String,
+    pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence_id: Option<String>,
+    /// The frame the record was read from, when one carries it. A capture-wide
+    /// statement — the read stopped, the copy is mirrored — names no single
+    /// frame, and says so rather than citing one that proves nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<EvidenceReferenceRow>,
+}
+
+/// The frame locator one piece of evidence names.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct EvidenceReferenceRow {
+    pub capture_id: String,
+    pub packet_number: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_range: Option<[u32; 2]>,
+}
+
+/// One rule's numbered output about one entity.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct FindingRow {
+    pub finding_id: u64,
+    pub rule_id: String,
+    pub rule_version: String,
+    pub anomaly_type: String,
+    pub severity: String,
+    pub confidence: ConfidenceRow,
+    pub quality: String,
+    pub affected_entity: String,
+    pub description: String,
+    pub explanation: String,
+    pub detected_at: Option<String>,
+    /// The window the finding observed, with either bound absent when the
+    /// facts behind it never stated one.
+    pub observed_time_range: Option<TimeWindowRow>,
+    pub evidence: Vec<EvidenceReferenceRow>,
+    /// The §16.5 records this finding raised against its own conclusion. The
+    /// anomaly they fold into restates them with the id the run issued.
+    pub counter_evidence: Vec<CounterEvidenceRow>,
+    /// The numbers that tripped the rule, keyed by the rules' fixed vocabulary.
+    pub attributes: serde_json::Value,
+}
+
+/// How two reported anomalies relate (§15.4). A `potentially_causes` edge is a
+/// stated hypothesis, never a proven causal claim.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct AnomalyRelationRow {
+    pub source_anomaly_id: u64,
+    pub target_anomaly_id: u64,
+    pub relation_type: String,
+}
+
+/// One label and how many times it appeared in a report.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct CountRow {
+    pub label: String,
+    pub count: usize,
+}
+
+/// The counts a detection report prints first (§18.1).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct DetectionSummaryData {
+    pub anomalies: usize,
+    pub findings: usize,
+    pub duplicates: usize,
+    pub outside_time_range: usize,
+    pub by_severity: Vec<CountRow>,
+    pub by_category: Vec<CountRow>,
+    pub by_type: Vec<CountRow>,
+    pub rules_executed: usize,
+    pub rules_total: usize,
+    pub peak_severity: Option<String>,
+    /// The rule set version that judged, part of what makes a run replayable.
+    pub rule_set_version: String,
+    /// The configuration the findings were judged under, so a report states the
+    /// thresholds' owning snapshot instead of only their output (§23.4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<DetectionSettingsData>,
+}
+
+/// The effective detection configuration one run judged under: the rule set
+/// version, how many rules its configuration left enabled, and the §19.1
+/// bounds it executed within. Stating the bounds is what lets a reader tell a
+/// complete report from one a bound truncated (§19.3 forbids the silent kind).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct DetectionSettingsData {
+    pub rule_set_version: String,
+    pub rules_total: usize,
+    pub rules_enabled: usize,
+    pub max_concurrent_rules: usize,
+    pub max_pending_findings: usize,
+    pub max_findings_per_entity: usize,
+    pub max_evidence_per_finding: usize,
+    pub max_correlation_candidates: usize,
+    /// The duration budget in milliseconds; `null` when the run is bounded by
+    /// its own task lifecycle instead (§19.1, shipped state until A5.7).
+    pub maximum_execution_duration_ms: Option<u64>,
+}
+
+/// One rule's place in the run's coverage.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RuleCoverageRow {
+    pub rule_id: String,
+    pub name: String,
+    pub version: String,
+    pub anomaly_type: String,
+    /// `judged_clean`, `detected`, `partially_judged`, `not_executed` or
+    /// `insufficient_data` — only the first may support an absence claim.
+    pub status: String,
+    pub detail: String,
+}
+
+/// What the run judged and what it could not (§18).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct DetectionCoverageData {
+    pub total_rules: usize,
+    pub executed: usize,
+    pub judged_clean: usize,
+    pub detected: usize,
+    pub partially_judged: usize,
+    pub not_executed: usize,
+    pub insufficient_data: usize,
+    pub candidates: usize,
+    pub findings: usize,
+    pub duplicates: usize,
+    /// Share of the rule set that reached a judgement.
+    pub ratio: f64,
+    pub statement: String,
+    /// Types every rule watching them judged cleanly: the only absences claimed.
+    pub proven_absent_types: Vec<String>,
+    pub rules: Vec<RuleCoverageRow>,
+}
+
+/// `anomaly_detect` payload: the accepted task, and the report it will produce.
+///
+/// The detection has not finished when the task is accepted, so `anomalies`,
+/// `summary` and `coverage` are `null` rather than empty: an empty list would
+/// read as "no anomaly was found", which §18.2 forbids until rules judged.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct AnomalyData {
+    pub task_id: String,
+    pub status: String,
+    pub kind: String,
+    pub anomalies: Option<Vec<AnomalyRow>>,
+    pub summary: Option<DetectionSummaryData>,
+    pub coverage: Option<DetectionCoverageData>,
+    pub limitations: Vec<String>,
+}
+
+/// What a stored evidence reference is, as the repository recorded it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct EvidenceRow {
+    pub evidence_id: String,
+    pub capture_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    pub evidence_type: String,
+    /// The object the evidence points at, by its own identifier.
+    pub source_type: String,
+    pub source_id: String,
+    pub observed_at: Option<String>,
+    pub description: String,
+    pub quality: String,
+    /// Invalid evidence is recorded but never stands behind a conclusion.
+    pub admissible: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub derivation: Option<DerivationRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub limitations: Vec<String>,
+}
+
+/// How an evidence came to exist, cited by id rather than copied.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct DerivationRow {
+    pub producer: String,
+    pub inputs: Vec<String>,
+}
+
+/// Whether the recorded reference still names its object (§3.4).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct TraceabilityRow {
+    /// `resolves`, `invalid` or `unverifiable`: the last is stated, never
+    /// silently promoted to the first.
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// One conclusion that cites this evidence.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RelatedAnomalyRow {
+    pub anomaly_id: u64,
+    pub anomaly_type: String,
+    pub severity: String,
+    /// Which of that anomaly's findings cited this very frame.
+    pub finding_ids: Vec<u64>,
+    pub rule_ids: Vec<String>,
+}
+
+/// What produced the citation, so a re-read knows which judgement it rests on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ProvenanceRow {
+    pub capture_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    pub rule_ids: Vec<String>,
+    pub rule_set_version: String,
+}
+
+/// `evidence_get` payload: one citation read back.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct EvidenceData {
+    pub evidence: EvidenceRow,
+    pub traceability: TraceabilityRow,
+    pub packet_references: Vec<EvidenceReferenceRow>,
+    /// Re-read decode tree, present only when asked for and re-readable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packet_details: Option<PacketDetailData>,
+    pub protocol_fields: Vec<ProtocolFieldRow>,
+    pub related_anomalies: Vec<RelatedAnomalyRow>,
+    /// Hypotheses are the diagnosis layer's output; until a run records any,
+    /// this is empty and `limitations` says why it is not a proven absence.
+    pub related_hypotheses: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<ProvenanceRow>,
+    pub limitations: Vec<String>,
 }
 
 #[cfg(test)]
@@ -653,5 +980,74 @@ mod tests {
     #[test]
     fn the_schema_version_is_the_documented_one() {
         assert_eq!(SCHEMA_VERSION, "1.0.0");
+    }
+
+    #[test]
+    fn an_accepted_detection_reports_nothing_as_null_not_as_empty() {
+        let data = AnomalyData {
+            task_id: "task-0001".to_owned(),
+            status: "running".to_owned(),
+            kind: "anomalies".to_owned(),
+            ..AnomalyData::default()
+        };
+        let value = serde_json::to_value(&data).expect("serializable");
+        for field in ["anomalies", "summary", "coverage"] {
+            assert!(
+                value[field].is_null(),
+                "{field} must stay null until rules judged: {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_detection_page_carries_the_sections_a_flow_page_never_had() {
+        let page = TaskResultData {
+            task_id: "task-0001".to_owned(),
+            status: "completed".to_owned(),
+            kind: "anomalies".to_owned(),
+            items: Vec::new(),
+            pagination: Pagination {
+                offset: 0,
+                limit: 20,
+                returned: 0,
+                has_more: false,
+            },
+            completeness: "complete".to_owned(),
+            records_processed: 10,
+            records_failed: 0,
+            termination_reason: "exhausted".to_owned(),
+            error: None,
+            summary: None,
+            coverage: None,
+            relations: Vec::new(),
+            findings: Vec::new(),
+            limitations: Vec::new(),
+        };
+        let value = serde_json::to_value(&page).expect("serializable");
+        assert!(
+            value.get("summary").is_none() && value.get("findings").is_none(),
+            "an empty section is skipped, so older payloads keep their shape"
+        );
+    }
+
+    #[test]
+    fn an_evidence_request_defaults_to_reading_the_reference_only() {
+        let args: EvidenceArgs =
+            serde_json::from_str(r#"{"evidence_id":"evd-00001"}"#).expect("minimal");
+        assert_eq!(args.evidence_id, "evd-00001");
+        assert!(args.include_packet_details.is_none());
+        assert!(args.include_protocol_fields.is_none());
+        assert!(args.include_related_events.is_none());
+    }
+
+    #[test]
+    fn an_anomaly_request_keeps_the_optional_narrowing_optional() {
+        let args: AnomalyArgs =
+            serde_json::from_str(r#"{"capture_id":"a.pcap","protocols":["dns"]}"#)
+                .expect("minimal");
+        assert_eq!(args.protocols.expect("one family"), vec!["dns".to_owned()]);
+        assert!(args.anomaly_types.is_none());
+        assert!(args.profile.is_none());
+        assert!(args.display_filter.is_none());
     }
 }

@@ -19,5 +19,5 @@
     "flows": 0,
     "sessions": 0
   },
-  "notes": "PCAP-PLAN-001 A2.8 http-slow-response fixture. 500 ms gap between request and response."
+  "notes": "PCAP-PLAN-001 A2.8 http-slow-response fixture. 500 ms gap between request and response. A3.13: the shipped http slow-response bound is 2000ms, so PCAP-RULE-HTTP-006 judges this exchange inside budget and the sample promises nothing; PCAP-TEST-055 carries the same shape over the bound as that rule's positive case."
 }

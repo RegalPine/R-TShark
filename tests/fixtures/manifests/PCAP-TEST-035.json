@@ -11,13 +11,13 @@
   "expected_packets": 1,
   "expected_flows": 1,
   "expected_sessions": 1,
-  "expected_anomalies": [],
-  "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
+  "expected_anomalies": ["DNS_TIMEOUT"],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
   "sha256": "5f5926b88070222bf47fcc5e2670a1a5b65ed238689ba7514b56c13ac7516467",
   "tolerances": {
     "packets": 0,
     "flows": 0,
     "sessions": 0
   },
-  "notes": "PCAP-PLAN-001 A2.8 dns-timeout fixture. Only the query is present, EOF marks exchange Incomplete."
+  "notes": "PCAP-PLAN-001 A2.8 dns-timeout fixture. Only the query is present, EOF marks exchange Incomplete. A3.13: PCAP-RULE-DNS-001 finds no matching response, but the observation stops at the query itself and never reaches the 3000ms budget, so REQ-005 section 5.2's `observation_window >= timeout_threshold` is not met; section 8.1 makes that an unfinished transaction, which the finding states with Partial quality and the words \"unfinished rather than timed out\" instead of concluding a timeout."
 }

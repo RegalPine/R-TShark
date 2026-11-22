@@ -124,6 +124,11 @@ pub struct FlowRecording {
     /// True when the observation reached a flow, whether an existing one or a
     /// newly created one.
     pub attributed: bool,
+    /// The flow the observation was folded into, `None` when it reached none.
+    /// Stated beside the facts so a caller that keeps them — the detection
+    /// pipeline cites a flow's behaviour facts by flow — does not have to
+    /// re-derive the key the registry used.
+    pub flow: Option<FlowKey>,
     /// Behaviour facts the flow's transport state produced from it.
     pub facts: Vec<TcpBehaviourFact>,
 }
@@ -263,6 +268,7 @@ impl FlowRegistry {
         let shard = self.shard(&key);
         let limits = self.limits;
         let known = self.shards[shard].contains_key(&key);
+        let attribution = key.clone();
         let entry = self.shards[shard]
             .entry(key.clone())
             .or_insert_with(|| FlowEntry::new(key));
@@ -272,6 +278,7 @@ impl FlowRegistry {
         }
         FlowRecording {
             attributed: true,
+            flow: Some(attribution),
             facts,
         }
     }

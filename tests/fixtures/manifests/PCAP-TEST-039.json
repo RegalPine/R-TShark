@@ -13,11 +13,11 @@
   "expected_sessions": 1,
   "expected_anomalies": [],
   "expected_diagnostic_status": "NO_ANOMALY_OBSERVED",
-  "sha256": "2edf5e8de08ad9a84e1d9b38a5120ed50478a0dff259a34e9ae42bbc6769a61d",
+  "sha256": "77794f36b2b1f815c7b18a49fc162f9804bb20b4ecccd8ca089f09c440b0fa73",
   "tolerances": {
     "packets": 0,
     "flows": 0,
     "sessions": 0
   },
-  "notes": "PCAP-PLAN-001 A2.8 encrypted-tls13 fixture. Completion confidence Inferred, visibility EncryptedPayloadOnly."
+  "notes": "PCAP-PLAN-001 A2.8 encrypted-tls13 fixture. Completion confidence Inferred, visibility EncryptedPayloadOnly. A3.13: the encrypted records let §9.1's TLS-1.3 case only be inferred, never observed, so PCAP-RULE-TLS-001 states insufficient data instead of calling the handshake complete or broken, and the sample promises no anomaly. Its application data continues the sequence space the ServerHello record ended at, which is what keeps the TCP retransmission rules silent."
 }

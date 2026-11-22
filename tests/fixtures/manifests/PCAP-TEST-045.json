@@ -1,0 +1,29 @@
+{
+  "sample_id": "PCAP-TEST-045",
+  "file_name": "tcp-out-of-order.pcap",
+  "category": "tcp",
+  "format": "PCAP",
+  "description": "A segment that skips a sequence hole and the filled-in segment that arrives after it",
+  "source": "synthesized by tests/fixtures/synth.rs::tcp_out_of_order, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [
+    "Ethernet",
+    "IPv4",
+    "TCP"
+  ],
+  "expected_packets": 8,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [
+    "TCP_OUT_OF_ORDER"
+  ],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "e45613a01b7f799014e0c7a6f6dac9327262f6cb35b5fc3e04e1b72d695fc537",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "The client sends 1001-1020, then 1041-1060, then 1021-1040: the second segment arrives before the third has filled the gap the first left, which is section 7.6's out-of-order delivery and nothing else. No byte is re-sent, so the retransmission rules have nothing to report here. Cross-reference: sample.yaml document tcp-out-of-order-001."
+}

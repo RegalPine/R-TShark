@@ -22,6 +22,16 @@ pub const NON_UTF8: &str = "frame 12: output is not valid UTF-8";
 /// Reference timestamp used by the fixtures: 2023-11-14T22:13:20Z.
 const BASE_MICROS: i64 = 1_700_000_000_000_000;
 
+/// The built-in rule table as default configuration resolves it, so a use-case
+/// test wires the detector the composition root does and coverage rows are real.
+pub fn rule_set() -> Arc<pcap_infrastructure::RuleSet> {
+    Arc::new(
+        pcap_infrastructure::RuleRegistry::builtin()
+            .resolve(&pcap_infrastructure::DetectionConfig::default())
+            .expect("the built-in table resolves"),
+    )
+}
+
 /// A record with the default pair, 60 captured bytes and a distinct timestamp.
 pub fn record_with(number: u64) -> PacketRecord {
     record_at(

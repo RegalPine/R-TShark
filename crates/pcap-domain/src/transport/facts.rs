@@ -155,6 +155,27 @@ pub struct TransportFlowState {
     tcp_observations: u64,
     non_tcp_observations: u64,
     last_at_micros: Option<i64>,
+    /// The first stamped observation, the start of the flow's own measured
+    /// span (§11.3 throughput needs an elapsed time, not a packet count).
+    first_at_micros: Option<i64>,
+    /// Longest gap between two consecutive stamped observations, the basis of
+    /// PCAP-SD-005 §11.4; it stays unknown until two stamps make a gap.
+    max_idle_micros: Option<i64>,
+    /// The first and last stamped observations. They are the frames the two
+    /// durations above were measured across, kept so a derived metric can still
+    /// cite the packets it came from (PCAP-SD-005 §16.4's chain).
+    first_packet: Option<u64>,
+    last_packet: Option<u64>,
+    /// The pair of consecutive stamped observations the longest silence fell
+    /// between, kept beside `max_idle_micros` so §11.4's observation names the
+    /// two frames the silence separates.
+    max_idle_bounds: Option<(u64, u64)>,
+    /// Segments that carried payload, the denominator of §11.1's rate.
+    data_segments: u64,
+    /// Retransmissions of payload-carrying segments, the numerator of §11.1.
+    /// SYN and FIN repeats are counted separately by `retransmissions`, because
+    /// they occupy a sequence position without sending data.
+    payload_retransmissions: u64,
 }
 
 /// Index of a direction in the per-direction arrays.
@@ -200,6 +221,13 @@ impl TransportFlowState {
             tcp_observations: 0,
             non_tcp_observations: 0,
             last_at_micros: None,
+            first_at_micros: None,
+            max_idle_micros: None,
+            first_packet: None,
+            last_packet: None,
+            max_idle_bounds: None,
+            data_segments: 0,
+            payload_retransmissions: 0,
         }
     }
 
@@ -209,8 +237,30 @@ impl TransportFlowState {
         let at_micros = observation
             .timestamp
             .and_then(|timestamp| timestamp.to_timestamp().as_micros());
-        if at_micros.is_some() {
-            self.last_at_micros = at_micros;
+        // The span and the longest silence are measured over whatever the
+        // capture stamped; a flow without a single stamp keeps both unknown
+        // rather than reporting a zero duration (§11.3, §11.4).
+        if let Some(at) = at_micros {
+            match self.last_at_micros {
+                Some(previous) => {
+                    let gap = at.saturating_sub(previous);
+                    if gap > self.max_idle_micros.unwrap_or(0) {
+                        self.max_idle_micros = Some(gap);
+                        // The silence is only citable if both ends are named:
+                        // the previous stamped frame and this one.
+                        if let Some(previous_packet) = self.last_packet {
+                            self.max_idle_bounds =
+                                Some((previous_packet, observation.packet_number));
+                        }
+                    }
+                }
+                None => {
+                    self.first_at_micros = Some(at);
+                    self.first_packet = Some(observation.packet_number);
+                }
+            }
+            self.last_at_micros = Some(at);
+            self.last_packet = Some(observation.packet_number);
         }
         let Some(transport) = observation.transport.as_ref() else {
             return Vec::new();
@@ -265,6 +315,9 @@ impl TransportFlowState {
             self.tracks[sender].packets = self.tracks[sender].packets.saturating_add(1);
             if placement.is_retransmission() {
                 self.retransmissions = self.retransmissions.saturating_add(1);
+                if payload > 0 {
+                    self.payload_retransmissions = self.payload_retransmissions.saturating_add(1);
+                }
                 if let Some(pending) = self.tracks[sender].pending.as_mut() {
                     pending.ambiguous = true;
                 }
@@ -275,6 +328,9 @@ impl TransportFlowState {
                     index: self.retransmissions,
                 });
             } else {
+                if payload > 0 {
+                    self.data_segments = self.data_segments.saturating_add(1);
+                }
                 // SYN and FIN occupy a sequence position without carrying
                 // payload: only the bytes beyond that position were sent.
                 let new_payload = if payload == 0 {
@@ -491,6 +547,14 @@ impl TransportFlowState {
                 .ranges
                 .dropped_intervals()
                 .saturating_add(self.tracks[1].ranges.dropped_intervals()),
+            started_at_micros: self.first_at_micros,
+            ended_at_micros: self.last_at_micros,
+            max_idle_micros: self.max_idle_micros,
+            first_packet: self.first_packet,
+            last_packet: self.last_packet,
+            max_idle_bounds: self.max_idle_bounds,
+            data_segments: self.data_segments,
+            payload_retransmissions: self.payload_retransmissions,
         }
     }
 
@@ -611,6 +675,28 @@ pub struct TransportFlowSummary {
     pub initial_sequence_unknown: bool,
     pub sequence_below_anchor: u64,
     pub ranges_dropped: u64,
+    /// First and last stamped observation of this direction, `None` when the
+    /// capture carried no usable timestamp. They bound every duration a
+    /// performance rule measures (§11.1, §11.3, §11.4).
+    pub started_at_micros: Option<i64>,
+    pub ended_at_micros: Option<i64>,
+    /// Longest silence between two consecutive stamped observations, `None`
+    /// when fewer than two stamps made a gap measurable (§11.4).
+    pub max_idle_micros: Option<i64>,
+    /// The first and last stamped observations of this direction, `None` when
+    /// nothing was stamped. They are the frames the span, the rate and the
+    /// throughput of §11 were measured across, so a derived metric names the
+    /// packets it came from instead of citing nothing (PCAP-SD-005 §16.4).
+    pub first_packet: Option<u64>,
+    pub last_packet: Option<u64>,
+    /// The two consecutive stamped observations the longest silence fell
+    /// between, `None` when no gap was measurable (§11.4).
+    pub max_idle_bounds: Option<(u64, u64)>,
+    /// Segments that carried payload: the denominator of the retransmission
+    /// rate, which §11.1 asks for in data segments and not in all packets.
+    pub data_segments: u64,
+    /// Retransmissions of payload-carrying segments, the numerator of §11.1.
+    pub payload_retransmissions: u64,
 }
 
 impl TransportFlowSummary {
@@ -635,6 +721,12 @@ impl TransportFlowSummary {
                 "{} sequence holes exceeded the bounded interval set and were dropped",
                 self.ranges_dropped
             ));
+        }
+        if self.observations > 0 && self.ended_at_micros.is_none() {
+            limits.push(
+                "no observation carried a usable timestamp: durations, gaps and rates over time are unmeasurable"
+                    .into(),
+            );
         }
         if self.rtt.excluded_ambiguous > 0 {
             limits.push(format!(

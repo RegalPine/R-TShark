@@ -37,52 +37,71 @@ level = "info"
 format = "pretty"
 include_source_location = false
 
-# The sections below are reserved by PCAP-PLAN-001 A0.4. They state the shape a
-# later phase reads; every value shown is the specification's initial
-# suggestion, commented out so nothing here changes how the server behaves
+# The sections below were reserved by PCAP-PLAN-001 A0.4 and are activated
+# phase by phase, each block naming the phase that reads it. A section that is
+# still commented states the shape a later phase will use and changes nothing
 # today. Uncomment a key only together with the phase that consumes it, and
 # record the value that actually took effect in the analysis result.
 
-# Rule configuration, consumed by A3.2 (PCAP-SD-005 section 12, PCAP-SD-001
-# section 8.4). Thresholds stay unset on purpose: the specification gives
-# example values, not tuned ones, and an invented default would read as a
-# decision nobody made. A number written below comes from PCAP-REQ-005 section
-# 11 when that names one; where it only names the knob, the line shows the key
-# with no value.
-# [detection]
-# rule_set_version = ""
-# enabled_rules = ["PCAP-RULE-TCP-001", "PCAP-RULE-DNS-001"]
-# [detection.tcp]
+# Rule configuration, read by A3.2 (PCAP-SD-005 section 12, PCAP-SD-001 section
+# 8.4). Every number written below comes from PCAP-REQ-005 section 11, which
+# states a value for exactly these knobs. Where it names only the knob the line
+# stays a comment: an invented default would read as a decision nobody made, and
+# a rule without a threshold then reports insufficient data instead of guessing.
+# `enabled_rules` is empty because the rule registry treats an empty list as
+# "every built-in rule"; a list only ever narrows that set, never widens it.
+# `rule_set_version` empty means the version the built-in table carries.
+[detection]
+rule_set_version = ""
+enabled_rules = []
+
+[detection.tcp]
+duplicate_ack_threshold = 3
 # minimum_retransmission_samples =
 # retransmission_rate_threshold =
-# duplicate_ack_threshold = 3
 # high_rtt_threshold_ms =
 # zero_window_persistence_ms =
-# [detection.dns]
-# udp_timeout_ms = 3000
-# tcp_timeout_ms = 3000
-# slow_response_threshold_ms = 1000
-# enable_retry_detection = true
-# [detection.tls]
-# handshake_timeout_ms = 5000
-# enable_alert_detection = true
-# [detection.http]
-# response_timeout_ms = 5000
-# slow_response_threshold_ms = 2000
-# report_4xx = true
-# report_5xx = true
+
+[detection.dns]
+udp_timeout_ms = 3000
+tcp_timeout_ms = 3000
+slow_response_threshold_ms = 1000
+enable_retry_detection = true
+
+[detection.tls]
+handshake_timeout_ms = 5000
+enable_alert_detection = true
+
+[detection.http]
+response_timeout_ms = 5000
+slow_response_threshold_ms = 2000
+report_4xx = true
+report_5xx = true
+
+# The execution bounds of PCAP-SD-005 section 19.1, read by A3.2. The five
+# numbers below are the ones section 21 publishes as the specification's own
+# engineering initial values, not numbers this project tuned; a deployment that
+# has measured them overrides any key here. A bound written as 0 is refused at
+# load time, because it would forbid every result instead of bounding it.
+[detection.resource]
+max_concurrent_rules = 16
+max_pending_findings = 100000
+max_findings_per_entity = 1000
+max_evidence_per_finding = 128
+max_correlation_candidates = 32
+# No number is published for the duration budget, and ADE's own stages are
+# bounded by the task lifecycle until the resource budget of PCAP-SD-012 is
+# wired by A5.7, so the key stays unset.
+# maximum_execution_duration_ms =
+
+# PCAP-REQ-005 section 11 gives no number for the performance knobs, so the
+# table is left out entirely and the rules read the gap as missing tuning.
 # [detection.performance]
 # minimum_rtt_samples =
 # high_rtt_threshold_ms =
 # low_throughput_threshold_bps =
 # minimum_payload_bytes =
-# [detection.resource]
-# max_concurrent_rules =
-# max_pending_findings =
-# max_findings_per_entity =
-# max_evidence_per_finding =
-# max_correlation_candidates =
-# maximum_execution_duration_ms =
+# A per-rule override is an operator decision, never a shipped default:
 # [detection.rules.PCAP-RULE-TCP-001]
 # enabled = true
 # severity = "medium"
@@ -128,14 +147,15 @@ include_source_location = false
 # terminate_orphan_processes = true
 # preserve_partial_results = true
 
-# Artifact workspace, consumed by A3.11 (PCAP-SD-011 section 9.4). Key names
-# are engineering choices: the specification states the directory layout and no
-# TOML table.
-# [artifacts]
-# root = "./var/artifacts"
-# isolate_per_task = true
-# max_task_disk_bytes = 4294967296
-# cleanup_on_completion = true
+# Artifact workspace, written by A3.11 (PCAP-SD-011 section 9.4). Key names are
+# engineering choices: the specification states the directory layout and no TOML
+# table. A task's files live under `root/tasks/<task_id>` and are removed when
+# the task ends unless the operator asks to keep them for inspection.
+[artifacts]
+root = "./var/artifacts"
+isolate_per_task = true
+max_task_disk_bytes = 4294967296
+cleanup_on_completion = true
 
 # Report rendering budgets, consumed by A4.9 (PCAP-SD-007 section 16.3).
 # [report]

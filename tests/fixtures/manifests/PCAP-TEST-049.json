@@ -1,0 +1,30 @@
+{
+  "sample_id": "PCAP-TEST-049",
+  "file_name": "dns-retry.pcap",
+  "category": "dns",
+  "format": "PCAP",
+  "description": "The same question asked twice from the same client port before one answer arrives",
+  "source": "synthesized by tests/fixtures/synth.rs::dns_retry, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [
+    "Ethernet",
+    "IPv4",
+    "UDP",
+    "DNS"
+  ],
+  "expected_packets": 3,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [
+    "DNS_RETRY"
+  ],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "fb54a61b6ccf333af386ad544584521c578e1740a56a4b189e482e12be039f58",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "Two identical queries 500 ms apart and a single answer 700 ms after the first. Section 8.6 treats a client retry as evidence of a problem the client saw, and states that the retry alone does not name the cause; the round trip stays inside the 1000ms slow-response bound, so PCAP-RULE-DNS-005 is the only rule with a phenomenon here and PCAP-RULE-DNS-006 stays clean. Cross-reference: sample.yaml document dns-retry-001."
+}

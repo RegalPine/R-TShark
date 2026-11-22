@@ -1,0 +1,30 @@
+{
+  "sample_id": "PCAP-TEST-054",
+  "file_name": "http-client-error.pcap",
+  "category": "http",
+  "format": "PCAP",
+  "description": "A request answered with 404 after 90 ms",
+  "source": "synthesized by tests/fixtures/synth.rs::http_client_error, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [
+    "Ethernet",
+    "IPv4",
+    "TCP",
+    "HTTP"
+  ],
+  "expected_packets": 5,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [
+    "HTTP_CLIENT_ERROR"
+  ],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "9bf418333eead1e7844657bd3da8de2ae160c0543a8d767cf9a5b948bf24c6c3",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "The exchange completes quickly and correctly; the deviation is the 4xx class the server reported, which http.report_4xx enables. SD-005 section 13.4 names a single 4xx explicitly as not a Critical issue. Cross-reference: sample.yaml document http-client-error-001."
+}

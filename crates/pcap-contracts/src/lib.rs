@@ -4,6 +4,7 @@
 //! what the engine measured. Validation belongs to the application services,
 //! typed facts belong to the domain, and response shapes belong to the protocol
 //! layer, so this crate needs no dependency on any of them.
+pub mod anomaly;
 pub mod capture;
 pub mod common;
 pub mod flow;
@@ -11,6 +12,7 @@ pub mod packet;
 pub mod session;
 pub mod statistics;
 
+pub use anomaly::{AnomalyRequest, EvidenceRequest};
 pub use capture::CaptureRequest;
 pub use common::{EndpointSelector, PageRequest, TaskRequest, TimeRange};
 pub use flow::{FlowRequest, GROUP_BY_FIVE_TUPLE};

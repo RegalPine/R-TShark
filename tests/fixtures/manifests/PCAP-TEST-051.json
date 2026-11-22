@@ -1,0 +1,31 @@
+{
+  "sample_id": "PCAP-TEST-051",
+  "file_name": "tls-handshake-timeout.pcap",
+  "category": "tls",
+  "format": "PCAP",
+  "description": "A ClientHello that draws no ServerHello while the capture keeps running past the handshake budget",
+  "source": "synthesized by tests/fixtures/synth.rs::tls_handshake_timeout, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [
+    "Ethernet",
+    "IPv4",
+    "TCP",
+    "TLS"
+  ],
+  "expected_packets": 5,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [
+    "TLS_HANDSHAKE_INCOMPLETE",
+    "TLS_HANDSHAKE_TIMEOUT"
+  ],
+  "expected_diagnostic_status": "ANOMALIES_IDENTIFIED",
+  "sha256": "5b682ceaa900d20066112cbed29f809fd4d9fd8629224586aaa74b79df65a6ec",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "The TCP handshake completes, a ClientHello follows, and the last record in the file is a bare acknowledgement about six seconds later. PCAP-RULE-TLS-002 therefore measures 5970ms against `tls.handshake_timeout_ms = 5000` - a budget the observed data itself outlived, which is what section 9.2 compares - and PCAP-RULE-TLS-001 states the unfinished handshake as section 9.1's own case. Because the file ends while the handshake is still pending, A2 stamps the exchange incomplete-capture and both findings are reported with Partial quality: the wait is measured, the conclusion that nothing arrived afterwards is not one this capture can support."
+}

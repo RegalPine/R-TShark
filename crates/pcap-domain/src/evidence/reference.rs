@@ -338,6 +338,47 @@ impl fmt::Display for ProtocolEvidenceType {
     }
 }
 
+/// A single frame locator: one capture and one one-based packet number
+/// (PCAP-SD-005 §4.5, SD-011 §3.3). The typed atom an anomaly entity, an
+/// evidence reference and a source reference all agree on, so "frame 12 of
+/// a.pcap" is one value rather than three ad-hoc pairs. It names a frame, never
+/// its bytes: reading them back is the repository's on-demand job (§10.3).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PacketReference {
+    pub capture_id: String,
+    pub packet_number: u64,
+}
+
+impl PacketReference {
+    pub fn new(capture_id: impl Into<String>, packet_number: u64) -> Result<Self, DomainError> {
+        let capture_id = capture_id.into();
+        if capture_id.trim().is_empty() {
+            return Err(DomainError::empty("packet reference capture id"));
+        }
+        if packet_number == 0 {
+            return Err(DomainError::field_out_of_range("packet number", 1));
+        }
+        Ok(Self {
+            capture_id,
+            packet_number,
+        })
+    }
+
+    /// The same locator as a typed evidence source reference.
+    pub fn as_source_ref(&self) -> EvidenceSourceRef {
+        EvidenceSourceRef::Packet {
+            capture_id: self.capture_id.clone(),
+            packet_number: self.packet_number,
+        }
+    }
+}
+
+impl fmt::Display for PacketReference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}#{}", self.capture_id, self.packet_number)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,5 +469,26 @@ mod tests {
         }
         assert_eq!(EvidenceQuality::default(), EvidenceQuality::Complete);
         assert_eq!(EvidenceQuality::Limited.to_string(), "LIMITED");
+    }
+
+    #[test]
+    fn a_packet_reference_names_one_frame_and_stays_valid() {
+        let frame = PacketReference::new("a.pcap", 12).expect("valid reference");
+        assert_eq!(frame.to_string(), "a.pcap#12");
+        assert_eq!(
+            frame.as_source_ref(),
+            EvidenceSourceRef::Packet {
+                capture_id: "a.pcap".into(),
+                packet_number: 12,
+            }
+        );
+        assert!(matches!(
+            PacketReference::new("a.pcap", 0),
+            Err(DomainError::FieldOutOfRange { .. })
+        ));
+        assert!(matches!(
+            PacketReference::new("  ", 1),
+            Err(DomainError::Empty { .. })
+        ));
     }
 }

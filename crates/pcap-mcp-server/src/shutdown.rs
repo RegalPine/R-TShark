@@ -204,7 +204,9 @@ pub async fn run(
 mod tests {
     use super::*;
     use futures::stream;
-    use pcap_application::{FlowService, SessionService, TaskRegistry, TaskResult, TaskService};
+    use pcap_application::{
+        AnomalyService, FlowService, SessionService, TaskRegistry, TaskResult, TaskService,
+    };
     use pcap_domain::{
         ByteCount, DissectionStatus, Endpoint, PacketNumber, PacketRecord, Timestamp,
     };
@@ -263,7 +265,13 @@ mod tests {
         Arc::new(TaskService::new(
             Arc::new(TaskRegistry::new()),
             Arc::new(FlowService::new(Arc::clone(&engine))),
-            Arc::new(SessionService::new(engine)),
+            Arc::new(SessionService::new(Arc::clone(&engine))),
+            // The fourth collaborator a production wiring always has: a detector
+            // over the same engine, so a shutdown test stops the real service set.
+            Arc::new(AnomalyService::new(
+                engine,
+                crate::composition::builtin_rules(),
+            )),
         ))
     }
 
