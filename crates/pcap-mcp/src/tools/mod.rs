@@ -172,7 +172,7 @@ impl PcapMcp {
 
     /// MCP-T07: observed TCP conversations over a scope.
     #[tool(
-        description = "Summarize observed TCP endpoint pairs with the handshake, FIN/RST, retransmission and out-of-order evidence the capture actually shows. Lifecycle labels describe recorded evidence only; a capped scan is reported as partial."
+        description = "Summarize observed TCP endpoint pairs with the handshake, FIN/RST, retransmission and out-of-order evidence the capture actually shows. Lifecycle labels describe recorded evidence only; a capped scan is reported as partial. This tool answers synchronously because its fold is bounded by the requested record limit and top_n (SD-010 section 6.4); a cost that cannot be estimated is served by the asynchronous tools instead."
     )]
     async fn session_analyze(&self, Parameters(args): Parameters<SessionArgs>) -> Rendered {
         let shell = RequestShell::new();
@@ -184,11 +184,9 @@ impl PcapMcp {
             .with_endpoint(selector(partner.clone()))
             .with_top_n(args.top_n)
             .with_record_limit(args.record_limit);
-        let outcome = self
-            .handlers()
-            .sessions
-            .execute(&request, CancellationToken::new())
-            .await;
+        // One run engine for every analysis (R-07): the synchronous answer is
+        // the fold a task would report, driven by the same pipeline.
+        let outcome = self.handlers().tasks.run_sessions(&request).await;
         self.answer(
             "session_analyze",
             &shell,

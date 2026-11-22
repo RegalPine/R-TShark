@@ -155,11 +155,9 @@ impl StageCatalog {
         self.descriptors.len()
     }
 
-    /// Builds the plan one run would execute for the given scope.
+    /// Builds the plan for the full registered chain (PCAP-SD-008 §6.1).
     ///
-    /// The scope is validated, not yet used to prune: what a client asked for
-    /// only narrows the plan once the analysis phases can answer for a subset
-    /// (PCAP-PLAN-001 A5.3).
+    /// For the subset a client's targets imply, see [`StageCatalog::plan_for_targets`].
     pub fn plan_for(&self, scope: &AnalysisScope) -> Result<StagePlan, CatalogError> {
         if scope.capture_id.trim().is_empty() {
             return Err(CatalogError::EmptyScope);
@@ -167,6 +165,42 @@ impl StageCatalog {
         Ok(StagePlan {
             scope: scope.clone(),
             stages: self.stages_in_ready_order()?,
+        })
+    }
+
+    /// Builds the plan for a client's targets: the targets and everything
+    /// that transitively feeds them, nothing past them (PCAP-PLAN-001 A5.2's
+    /// scope-driven pruning).
+    ///
+    /// The kept set is a closed subgraph — every dependency of a kept stage
+    /// is kept too — so the same ready order the full plan uses holds here.
+    pub fn plan_for_targets(
+        &self,
+        scope: &AnalysisScope,
+        targets: &[StageKind],
+    ) -> Result<StagePlan, CatalogError> {
+        if scope.capture_id.trim().is_empty() {
+            return Err(CatalogError::EmptyScope);
+        }
+        for target in targets {
+            if self.get(*target).is_none() {
+                return Err(CatalogError::UnknownStage { stage: *target });
+            }
+        }
+        let mut wanted: Vec<StageKind> = Vec::new();
+        for target in targets {
+            wanted.push(*target);
+            wanted.extend(self.transitive_dependencies(*target)?);
+        }
+        wanted.sort_by_key(|kind| kind.order());
+        wanted.dedup();
+        let stages: Vec<StageDescriptor> = wanted
+            .iter()
+            .filter_map(|kind| self.get(*kind).cloned())
+            .collect();
+        Ok(StagePlan {
+            scope: scope.clone(),
+            stages: self.order_ready(stages)?,
         })
     }
 
@@ -195,11 +229,21 @@ impl StageCatalog {
     /// Orders the registered stages so that every stage follows its
     /// dependencies, rejecting graphs that cannot be ordered.
     fn stages_in_ready_order(&self) -> Result<Vec<StageDescriptor>, CatalogError> {
+        let all: Vec<StageDescriptor> = self.descriptors.values().cloned().collect();
+        self.order_ready(all)
+    }
+
+    /// Orders the wanted subset so that every stage follows its dependencies
+    /// within the subset, rejecting graphs that cannot be ordered.
+    fn order_ready(
+        &self,
+        wanted: Vec<StageDescriptor>,
+    ) -> Result<Vec<StageDescriptor>, CatalogError> {
         // PCAP-SD-008 §7.3: a plan is only valid when every input of every
         // stage is produced by a stage the same plan contains.
-        for descriptor in self.descriptors.values() {
+        for descriptor in &wanted {
             for need in &descriptor.depends_on {
-                if self.get(*need).is_none() {
+                if !wanted.iter().any(|candidate| candidate.kind == *need) {
                     return Err(CatalogError::MissingDependency {
                         stage: descriptor.kind,
                         needs: *need,
@@ -210,7 +254,7 @@ impl StageCatalog {
 
         // `pending` is held in chain order, so the first stage whose
         // dependencies are all emitted is the one that runs next.
-        let mut pending: Vec<StageDescriptor> = self.descriptors.values().cloned().collect();
+        let mut pending: Vec<StageDescriptor> = wanted;
         let mut ordered: Vec<StageKind> = Vec::with_capacity(pending.len());
         let mut ready: Vec<StageDescriptor> = Vec::with_capacity(pending.len());
 
@@ -389,6 +433,64 @@ mod tests {
                 .plan_for(&AnalysisScope::new("   "))
                 .expect_err("an empty capture cannot be planned"),
             CatalogError::EmptyScope
+        );
+    }
+
+    #[test]
+    fn a_target_plan_keeps_only_the_closure() {
+        let catalog = StageCatalog::with_standard_stages();
+        let plan = catalog
+            .plan_for_targets(&scope(), &[StageKind::AnomalyDetection])
+            .expect("the six-stage closure plans");
+        assert_eq!(plan.stages.len(), 6);
+        assert_eq!(plan.ready_first(), Some(StageKind::CaptureValidation));
+        assert!(plan.contains(StageKind::ProtocolExchange));
+        assert!(
+            !plan.contains(StageKind::Troubleshooting),
+            "nothing past the target runs"
+        );
+        assert!(!plan.contains(StageKind::ReportGeneration));
+    }
+
+    #[test]
+    fn several_targets_plan_their_union() {
+        let catalog = StageCatalog::with_standard_stages();
+        let plan = catalog
+            .plan_for_targets(
+                &scope(),
+                &[
+                    StageKind::SessionReconstruction,
+                    StageKind::AnomalyDetection,
+                ],
+            )
+            .expect("the union plans");
+        assert_eq!(plan.stages.len(), 6, "the wider closure covers the pair");
+        assert!(plan.contains(StageKind::SessionReconstruction));
+        assert!(plan.contains(StageKind::AnomalyDetection));
+    }
+
+    #[test]
+    fn the_report_target_plans_every_stage() {
+        let catalog = StageCatalog::with_standard_stages();
+        let plan = catalog
+            .plan_for_targets(&scope(), &[StageKind::ReportGeneration])
+            .expect("the whole chain plans");
+        assert_eq!(
+            plan.stages.iter().map(|d| d.kind).collect::<Vec<_>>(),
+            StageKind::ALL.to_vec()
+        );
+    }
+
+    #[test]
+    fn an_unknown_target_is_refused_before_anything_is_planned() {
+        let catalog = StageCatalog::empty();
+        assert_eq!(
+            catalog
+                .plan_for_targets(&scope(), &[StageKind::AnomalyDetection])
+                .expect_err("an empty catalog plans nothing"),
+            CatalogError::UnknownStage {
+                stage: StageKind::AnomalyDetection
+            }
         );
     }
 

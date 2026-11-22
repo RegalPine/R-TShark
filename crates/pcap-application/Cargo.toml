@@ -20,11 +20,9 @@ path = "../pcap-contracts"
 path = "../pcap-infrastructure"
 
 [dependencies]
+async-trait.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 futures.workspace = true
 chrono.workspace = true
 tracing.workspace = true
-
-[dev-dependencies]
-async-trait.workspace = true

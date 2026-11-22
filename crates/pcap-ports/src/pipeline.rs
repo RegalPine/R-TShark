@@ -11,8 +11,42 @@
 //! rule of PCAP-SD-008 §10.4.
 use crate::AnalysisError;
 use pcap_domain::{AnalysisScope, ArtifactKind, ArtifactLifecycle, StageKind};
+use std::any::Any;
+use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
+
+/// Typed access to the values a run's artifacts carry (PCAP-SD-008 §10.4).
+///
+/// Handles name the contract — kind, producer, lifecycle — and travel with the
+/// plan; this store moves the data itself. It is one run's workspace, not a
+/// global cache: what a stage puts under its own key is what the next stage
+/// reads. A consumer that cannot downcast what it finds has a wiring bug, so
+/// callers report that as an internal error instead of substituting defaults.
+pub trait ArtifactValues: Send + Sync {
+    /// Files one value under the key the producing stage owns.
+    fn put(&self, key: &str, value: Arc<dyn Any + Send + Sync>);
+
+    /// The value filed under the key, untyped until the consumer downcasts it.
+    fn get(&self, key: &str) -> Option<Arc<dyn Any + Send + Sync>>;
+}
+
+/// One artifact a stage reads, as the plan binds it (PCAP-SD-008 §10.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactInput {
+    /// The store key the producing stage files its value under.
+    pub key: String,
+    /// The kind the consumer expects to find there.
+    pub kind: ArtifactKind,
+    /// The stage that must have produced it.
+    pub producer: StageKind,
+    /// Whether the stage cannot run without it. An optional input may be
+    /// absent from the store — a deployment that did not wire the observation
+    /// port, say — and the stage states the gap instead of substituting data
+    /// (PCAP-SD-008 §18.2's none-versus-empty distinction).
+    pub required: bool,
+}
 
 /// What a stage declares about itself before it runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,7 +145,7 @@ impl ArtifactHandle {
 }
 
 /// Everything one stage is given to work with.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct StageContext {
     /// Identifies the run whose artifacts these are.
     pub task_id: String,
@@ -120,9 +154,24 @@ pub struct StageContext {
     pub scope: AnalysisScope,
     /// Artifacts of the stages this one depends on.
     pub inputs: Vec<ArtifactHandle>,
+    /// The run's artifact workspace (§10.4): the values behind the handles.
+    pub values: Arc<dyn ArtifactValues>,
     /// Time left for this stage, already reduced by whatever has been spent.
     pub budget: Option<Duration>,
     pub cancellation: CancellationToken,
+}
+
+impl fmt::Debug for StageContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StageContext")
+            .field("task_id", &self.task_id)
+            .field("scope", &self.scope)
+            .field("inputs", &self.inputs)
+            .field("values", &"run workspace")
+            .field("budget", &self.budget)
+            .field("cancelled", &self.cancellation.is_cancelled())
+            .finish()
+    }
 }
 
 impl StageContext {
@@ -135,6 +184,7 @@ impl StageContext {
             task_id: task_id.into(),
             scope,
             inputs: Vec::new(),
+            values: Arc::new(Unshared),
             budget: None,
             cancellation,
         }
@@ -142,6 +192,12 @@ impl StageContext {
 
     pub fn with_inputs(mut self, inputs: Vec<ArtifactHandle>) -> Self {
         self.inputs = inputs;
+        self
+    }
+
+    /// Files the run's artifact workspace, so stages can hand typed values on.
+    pub fn with_values(mut self, values: Arc<dyn ArtifactValues>) -> Self {
+        self.values = values;
         self
     }
 
@@ -158,6 +214,19 @@ impl StageContext {
     /// Whether the caller already asked this stage to stop.
     pub fn is_cancelled(&self) -> bool {
         self.cancellation.is_cancelled()
+    }
+}
+
+/// The workspace a context carries when nobody filed one: every read misses,
+/// so a stage that expected an input fails loudly instead of reading someone
+/// else's run.
+struct Unshared;
+
+impl ArtifactValues for Unshared {
+    fn put(&self, _key: &str, _value: Arc<dyn Any + Send + Sync>) {}
+
+    fn get(&self, _key: &str) -> Option<Arc<dyn Any + Send + Sync>> {
+        None
     }
 }
 
@@ -218,6 +287,13 @@ impl StageOutcome {
 pub trait AnalysisStage: Send + Sync {
     /// What this stage is and what it needs.
     fn descriptor(&self) -> StageDescriptor;
+
+    /// The artifact kinds this stage files (§10.2), so a plan can check the
+    /// contract between stages before anything runs.
+    fn produces(&self) -> Vec<ArtifactKind>;
+
+    /// The artifacts this stage reads, with the producer each expects (§10.3).
+    fn inputs(&self) -> Vec<ArtifactInput>;
 
     /// Runs the stage over the given context.
     ///
@@ -354,9 +430,54 @@ mod tests {
             StageDescriptor::new(StageKind::ReportGeneration)
         }
 
+        fn produces(&self) -> Vec<ArtifactKind> {
+            vec![ArtifactKind::TroubleshootingReport]
+        }
+
+        fn inputs(&self) -> Vec<ArtifactInput> {
+            Vec::new()
+        }
+
         async fn execute(&self, _context: StageContext) -> Result<StageOutcome, AnalysisError> {
             Ok(StageOutcome::completed(Vec::new()))
         }
+    }
+
+    /// A tiny store proving the values ride the context (§10.4).
+    #[derive(Default)]
+    struct SharedValues(
+        std::sync::Mutex<std::collections::HashMap<String, Arc<dyn Any + Send + Sync>>>,
+    );
+
+    impl ArtifactValues for SharedValues {
+        fn put(&self, key: &str, value: Arc<dyn Any + Send + Sync>) {
+            if let Ok(mut values) = self.0.lock() {
+                values.insert(key.to_owned(), value);
+            }
+        }
+
+        fn get(&self, key: &str) -> Option<Arc<dyn Any + Send + Sync>> {
+            self.0.lock().ok()?.get(key).cloned()
+        }
+    }
+
+    #[test]
+    fn a_context_carries_the_run_workspace() {
+        let values = Arc::new(SharedValues::default());
+        values.put("flows", Arc::new(42_u64));
+        let context = StageContext::new("task-1", scope(), CancellationToken::new())
+            .with_values(Arc::clone(&values) as Arc<dyn ArtifactValues>);
+        let found = context
+            .values
+            .get("flows")
+            .and_then(|value| value.downcast::<u64>().ok())
+            .expect("the filed value");
+        assert_eq!(*found, 42);
+        assert!(context.values.get("absent").is_none());
+        // The default workspace shares nothing: a stage cannot read another
+        // run's data by forgetting to file its own.
+        let bare = StageContext::new("task-2", scope(), CancellationToken::new());
+        assert!(bare.values.get("flows").is_none());
     }
 
     #[test]

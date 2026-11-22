@@ -13,7 +13,11 @@ pub mod configuration;
 pub mod detection;
 pub mod diagnosis;
 pub mod flow_registry;
+pub mod observability;
+pub mod orchestration;
 pub mod report;
+pub mod resources;
+pub mod security;
 
 use serde::Deserialize;
 use std::{collections::HashMap, path::PathBuf, time::Duration};

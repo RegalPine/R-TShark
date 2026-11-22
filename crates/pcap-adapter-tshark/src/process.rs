@@ -9,6 +9,7 @@ use futures::stream::{unfold, BoxStream};
 use futures::{StreamExt, TryStreamExt};
 use pcap_domain::PacketRecord;
 use pcap_ports::{AnalysisError, AnalysisErrorKind};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     ffi::{OsStr, OsString},
     process::Stdio,
@@ -26,8 +27,21 @@ use tokio_util::sync::CancellationToken;
 
 /// How long a terminated process is given to let its pipe reader finish.
 const REAP_GRACE: Duration = Duration::from_secs(1);
-/// Stderr is diagnostic text, so it is kept far smaller than stdout.
-const MAX_STDERR_BYTES: usize = 64 * 1024;
+/// Stderr is diagnostic text, so it is kept far smaller than stdout. The
+/// bound is the documented default (PCAP-SD-013 section 9.3/section 15.1);
+/// configuration may tighten it per deployment, never widen it.
+pub const MAX_STDERR_BYTES: usize = 64 * 1024;
+
+/// The wall time the most recent cancelled engine took from the cancellation
+/// being noticed to the child being terminated and reaped (PCAP-SD-009
+/// §6.1 steps 7-8), in microseconds; zero until one has settled. A5.6's
+/// cancellation-latency metric reads this counter (DR-024: zero-dependency).
+static LAST_CANCELLATION_LATENCY_MICROS: AtomicU64 = AtomicU64::new(0);
+
+/// Reads the last measured cancellation latency in microseconds.
+pub fn last_cancellation_latency_micros() -> u64 {
+    LAST_CANCELLATION_LATENCY_MICROS.load(Ordering::Relaxed)
+}
 
 /// Resource bounds applied to one engine invocation.
 #[derive(Clone, Copy, Debug)]
@@ -35,6 +49,8 @@ pub struct ProcessLimits {
     pub timeout: Duration,
     pub max_record_bytes: usize,
     pub max_output_bytes: usize,
+    /// Largest stderr kept for one invocation's diagnostics.
+    pub max_stderr_bytes: usize,
     pub channel_capacity: usize,
 }
 
@@ -49,6 +65,7 @@ impl ProcessLimits {
             timeout,
             max_record_bytes,
             max_output_bytes,
+            max_stderr_bytes: MAX_STDERR_BYTES,
             channel_capacity,
         }
     }
@@ -133,9 +150,25 @@ pub(crate) async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     }
 }
 
-async fn spawn_running(executable: &OsStr, args: &[OsString]) -> Result<Running, AnalysisError> {
+/// Section 6.2's execution environment: the child inherits nothing but the
+/// lookup path, so a secret the server process holds (tokens, API keys,
+/// credentials in the environment) cannot leak into an engine process or
+/// anything a plugin of it can read.
+pub(crate) fn minimal_environment() -> Vec<(OsString, OsString)> {
+    std::env::vars_os()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+        .collect()
+}
+
+async fn spawn_running(
+    executable: &OsStr,
+    args: &[OsString],
+    max_stderr_bytes: usize,
+) -> Result<Running, AnalysisError> {
     let mut child = tokio::process::Command::new(executable)
         .args(args)
+        .env_clear()
+        .envs(minimal_environment())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -150,7 +183,7 @@ async fn spawn_running(executable: &OsStr, args: &[OsString]) -> Result<Running,
         .stderr
         .take()
         .ok_or_else(|| AnalysisError::TsharkUnavailable("stderr pipe unavailable".into()))?;
-    let stderr = tokio::spawn(collect_stderr(stderr, MAX_STDERR_BYTES));
+    let stderr = tokio::spawn(collect_stderr(stderr, max_stderr_bytes));
     Ok(Running {
         child,
         reader: BufReader::new(stdout),
@@ -223,7 +256,7 @@ async fn supervise<T: Send>(
         }
         Ok(Ok(permit)) => permit,
     };
-    let mut running = match spawn_running(executable, args).await {
+    let mut running = match spawn_running(executable, args, limits.max_stderr_bytes).await {
         Ok(running) => running,
         Err(error) => return Some(error),
     };
@@ -241,6 +274,9 @@ async fn supervise<T: Send>(
     let mut output_bytes: usize = 0;
     let mut outcome: Option<AnalysisError> = None;
     let mut stopped = false;
+    // When the cancellation was noticed, so the kill-and-reap time the
+    // latency metric reads is measured from that moment (§6.1 steps 7-8).
+    let mut cancelled_at: Option<Instant> = None;
 
     loop {
         let step = tokio::select! {
@@ -292,6 +328,7 @@ async fn supervise<T: Send>(
                             }
                             Emit::Cancelled => {
                                 outcome = Some(AnalysisError::Cancelled);
+                                cancelled_at = Some(Instant::now());
                                 stopped = true;
                                 break;
                             }
@@ -355,6 +392,7 @@ async fn supervise<T: Send>(
             }
             Step::Cancelled => {
                 outcome = Some(AnalysisError::Cancelled);
+                cancelled_at = Some(Instant::now());
                 stopped = true;
                 break;
             }
@@ -371,6 +409,20 @@ async fn supervise<T: Send>(
         );
         terminate_and_reap(&mut running.child).await;
         let _ = settle(&mut running.stderr).await;
+        if let Some(noticed_at) = cancelled_at {
+            let latency = noticed_at.elapsed();
+            LAST_CANCELLATION_LATENCY_MICROS.store(latency.as_micros() as u64, Ordering::Relaxed);
+            // The worst stop is the number a capacity plan reads (DR-024):
+            // the same measurement lands in the process-wide counters.
+            pcap_infrastructure::observability::metrics::record_cancellation_latency(
+                latency.as_micros() as u64,
+            );
+            tracing::info!(
+                process_id,
+                cancellation_latency_ms = latency.as_millis() as u64,
+                "tshark.process.cancellation_settled"
+            );
+        }
         drop(permit);
         return outcome;
     }
@@ -673,6 +725,52 @@ mod tests {
             .await
             .expect_err("an oversized record must fail");
         assert!(matches!(error, AnalysisError::ParseFailed(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_minimal_environment_keeps_only_the_lookup_path() {
+        let names: Vec<String> = minimal_environment()
+            .into_iter()
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.iter().all(|name| name.eq_ignore_ascii_case("path")),
+            "only the lookup path may travel to the engine: {names:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chatty_stderr_is_bounded_by_the_configured_limit() {
+        let dir = temp_dir("stderr-bound");
+        let executable = script(
+            &dir,
+            "chatty",
+            "#!/bin/sh\nprintf 'x%.0s' $(seq 1 4096) >&2\nexit 3\n",
+        );
+        let slots = Arc::new(Semaphore::new(1));
+        let mut bounds = limits(Duration::from_secs(10));
+        bounds.max_stderr_bytes = 128;
+        let stream = stream_items(
+            executable,
+            Vec::new(),
+            bounds,
+            slots,
+            CancellationToken::new(),
+            Box::new(|line, _| Ok(Some(line.to_vec()))),
+        );
+        let error = stream
+            .try_collect::<Vec<Vec<u8>>>()
+            .await
+            .expect_err("a failing engine is an error");
+        let message = error.to_string();
+        // The failure reports what stderr carried, within the configured
+        // bound: the 4 KiB the child wrote cannot reach the message whole.
+        let carried = message.rsplit(": ").next().unwrap_or("");
+        assert!(
+            carried.len() <= 128,
+            "stderr beyond the bound cannot reach the message: {message}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

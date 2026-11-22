@@ -25,6 +25,17 @@ max_stderr_bytes = 1048576
 max_record_bytes = 1048576
 channel_capacity = 256
 max_page_size = 1000
+# The task, stage and list budgets of PCAP-SD-012 section 14, activated by A5.7
+# (A5.8 carries the aggregation-state bounds, A5.11 the list limits). The
+# previously active keys above keep the values they had; the new ones take the
+# section 14 engineering initial values.
+max_concurrent_tasks = 2
+max_queued_tasks = 8
+max_concurrent_stages = 2
+task_memory_budget_bytes = 1073741824
+task_disk_budget_bytes = 4294967296
+mcp_default_list_limit = 50
+mcp_max_list_limit = 500
 
 [analysis]
 default_packet_limit = 1000
@@ -108,17 +119,6 @@ max_correlation_candidates = 32
 # timeout_ms = 5000
 # threshold_ms = 1000
 # min_occurrences = 1
-
-# Task, stage and list budgets, consumed by A5.7 (PCAP-SD-012 section 14). The
-# values already active above stay as they are until that phase lands.
-# [resources]
-# max_concurrent_tasks = 2
-# max_queued_tasks = 8
-# max_concurrent_stages = 2
-# task_memory_budget_bytes = 1073741824
-# task_disk_budget_bytes = 4294967296
-# mcp_default_list_limit = 50
-# mcp_max_list_limit = 500
 
 # Security policy, enforced by A5.9 (PCAP-SD-013 section 15.1). No tool
 # parameter can widen it.

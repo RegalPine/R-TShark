@@ -15,8 +15,7 @@ use futures::{StreamExt, TryStreamExt};
 use pcap_adapter_filesystem::{AuthorizedAnalyzer, CaptureRoots};
 use pcap_adapter_tshark::{OutputFormat, TsharkAdapter, TsharkCommandSpec};
 use pcap_application::{
-    AnomalyService, CaptureService, FlowService, PacketService, RequestScope, SessionService,
-    TaskRegistry, TaskService, MAX_FILTER_BYTES,
+    CaptureService, PacketService, RequestScope, TaskRegistry, TaskService, MAX_FILTER_BYTES,
 };
 use pcap_contracts::{CaptureRequest, FlowRequest, PacketPageRequest};
 use pcap_domain::{CaptureSource, TaskStatus};
@@ -27,13 +26,42 @@ use pcap_ports::{
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
-/// A detector over the same authorized engine, so a task service built here has
-/// the four collaborators the binary wires rather than three.
-fn detector(analyzer: Arc<dyn PacketAnalyzer>) -> Arc<AnomalyService> {
-    let rules = pcap_infrastructure::RuleRegistry::builtin()
-        .resolve(&pcap_infrastructure::DetectionConfig::default())
-        .expect("the built-in rule table resolves under default settings");
-    Arc::new(AnomalyService::new(analyzer, Arc::new(rules)))
+/// The run wiring a task service built here has: the same nine stage
+/// implementations the binary wires, over the authorized engine, so the
+/// task bodies drive the one pipeline the production path drives.
+fn task_wiring(
+    metadata: Arc<dyn CaptureMetadataReader>,
+    analyzer: Arc<dyn PacketAnalyzer>,
+) -> pcap_application::StageWiring {
+    use pcap_application::{AggregateLimits, ExchangeConfig, ReportLimits, StageWiring};
+    use pcap_infrastructure::diagnosis::{BuiltinHypothesisRules, WeightedScoringPolicy};
+    use pcap_ports::DiagnosticLimits;
+    StageWiring {
+        metadata,
+        analyzer,
+        observation: None,
+        rules: Arc::new(
+            pcap_infrastructure::RuleRegistry::builtin()
+                .resolve(&pcap_infrastructure::DetectionConfig::default())
+                .expect("the built-in rule table resolves under default settings"),
+        ),
+        exchanges: ExchangeConfig::default(),
+        diagnosis_rules: Arc::new(BuiltinHypothesisRules),
+        diagnosis_policy: Arc::new(WeightedScoringPolicy::with_spec_limits()),
+        limits: AggregateLimits::default(),
+        evidence: None,
+        report_limits: ReportLimits {
+            max_timeline_events: 1_000,
+            max_observations: 100,
+            max_anomalies: 100,
+            max_findings: 100,
+            max_evidence_references: 100,
+        },
+        timeline_limits: DiagnosticLimits::spec(),
+        // The specification default width (PCAP-SD-012 §14's per-task
+        // stage cap is what composition names).
+        stage_width: 4,
+    }
 }
 
 /// A capture root holding the committed samples, plus the scripted engine that
@@ -537,15 +565,13 @@ async fn a_full_task_registry_refuses_instead_of_abandoning_a_task() {
         .clone()
         .with_output_format(OutputFormat::Fields);
     let roots = CaptureRoots::new(vec![boundary.captures.clone()]).expect("authorize the root");
+    let metadata = Arc::new(roots.clone()) as Arc<dyn CaptureMetadataReader>;
     let analyzer = Arc::new(AuthorizedAnalyzer::new(roots, Arc::new(adapter)));
     let summary: Arc<dyn PacketAnalyzer> = Arc::clone(&analyzer) as _;
-    let flows = Arc::new(FlowService::new(summary.clone()));
-    let sessions = Arc::new(SessionService::new(Arc::clone(&summary)));
+    let wiring = task_wiring(metadata, Arc::clone(&summary));
     let tasks = Arc::new(TaskService::new(
         Arc::new(TaskRegistry::with_limits(1, Duration::from_millis(2_000))),
-        flows,
-        sessions,
-        detector(summary),
+        Arc::new(wiring.pipeline().expect("the assembly validates")),
     ));
     let request = || FlowRequest::new(basic(&boundary).display().to_string());
 
@@ -585,15 +611,13 @@ async fn a_cancelled_task_leaves_no_engine_process() {
         .clone()
         .with_output_format(OutputFormat::Fields);
     let roots = CaptureRoots::new(vec![boundary.captures.clone()]).expect("authorize the root");
+    let metadata = Arc::new(roots.clone()) as Arc<dyn CaptureMetadataReader>;
     let analyzer = Arc::new(AuthorizedAnalyzer::new(roots, Arc::new(adapter)));
     let summary: Arc<dyn PacketAnalyzer> = Arc::clone(&analyzer) as _;
-    let flows = Arc::new(FlowService::new(summary.clone()));
-    let sessions = Arc::new(SessionService::new(Arc::clone(&summary)));
+    let wiring = task_wiring(metadata, Arc::clone(&summary));
     let tasks = Arc::new(TaskService::new(
         Arc::new(TaskRegistry::with_limits(4, Duration::from_secs(5))),
-        flows,
-        sessions,
-        detector(summary),
+        Arc::new(wiring.pipeline().expect("the assembly validates")),
     ));
 
     let accepted = tasks
@@ -686,5 +710,41 @@ printf '2\t1700000000.000001\t54\t54\tFrame:Ethernet:IPv4:TCP\t10.0.0.1\t10.0.0.
         "the engine is still identifiable by name: {log}"
     );
     server.disconnect();
+    let _ = std::fs::remove_dir_all(&boundary.dir);
+}
+
+/// PCAP-SD-013 §5.4 (SRE-FS-003): a capture offered through a symbolic link is
+/// refused before the engine is asked, and the file it points at is served
+/// under its own name — the refusal targets the indirection, not the content.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_capture_offered_through_a_symlink_is_refused_by_default() {
+    let boundary = boundary("sec-symlink", 3, None);
+    let linked = boundary.captures.join("linked.pcap");
+    std::os::unix::fs::symlink(basic(&boundary), &linked).expect("create the link");
+    let request = PacketPageRequest {
+        capture_id: linked.display().to_string(),
+        limit: 2,
+        ..PacketPageRequest::new("")
+    };
+    let error = packet_service(&boundary)
+        .list(&request, CancellationToken::new())
+        .await
+        .expect_err("the linked path is refused by default");
+    assert_eq!(error.kind(), AnalysisErrorKind::AccessDenied);
+    assert!(
+        error.to_string().contains("symbolic link"),
+        "the refusal names the policy: {error}"
+    );
+    let direct = PacketPageRequest {
+        capture_id: basic(&boundary).display().to_string(),
+        limit: 2,
+        ..PacketPageRequest::new("")
+    };
+    let page = packet_service(&boundary)
+        .list(&direct, CancellationToken::new())
+        .await
+        .expect("the named file is no link");
+    assert_eq!(page.page_size(), 2);
     let _ = std::fs::remove_dir_all(&boundary.dir);
 }

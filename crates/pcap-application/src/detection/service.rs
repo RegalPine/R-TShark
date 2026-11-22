@@ -590,19 +590,28 @@ async fn bounded<T>(
 }
 
 /// The instants the reading saw, reduced to the window the rules judge against.
+///
+/// Crate-visible because the A5 packet-analysis stage folds the same reading
+/// once for every downstream consumer (PCAP-PLAN-001 A5.1): the stage files it
+/// beside the records it absorbed, and the detection stage reads the window
+/// and the observed range off it instead of re-deriving either.
 #[derive(Clone, Copy, Debug, Default)]
-struct Reading {
+pub(crate) struct Reading {
+    first_seen: Option<PacketTimestamp>,
     last_seen: Option<PacketTimestamp>,
     stamped: bool,
 }
 
 impl Reading {
-    fn observe(&mut self, at: Timestamp) {
+    pub(crate) fn observe(&mut self, at: Timestamp) {
         let Some(micros) = at.as_micros() else {
             return;
         };
         let at = PacketTimestamp::from_micros(micros);
         self.stamped = true;
+        if self.first_seen.is_none_or(|current| at < current) {
+            self.first_seen = Some(at);
+        }
         if self.last_seen.is_none_or(|current| current <= at) {
             self.last_seen = Some(at);
         }
@@ -611,11 +620,17 @@ impl Reading {
     /// A window the run may state. A reading that stopped early is truncated,
     /// because an interaction that never finished may have finished after the
     /// last record the run read (§18.2).
-    fn window(self, termination: pcap_domain::TerminationReason) -> ObservationWindow {
+    pub(crate) fn window(self, termination: pcap_domain::TerminationReason) -> ObservationWindow {
         ObservationWindow::new(
             self.last_seen,
             self.stamped && !matches!(termination, pcap_domain::TerminationReason::Exhausted),
         )
+    }
+
+    /// The time range the reading actually observed, both bounds measured
+    /// (§9.2's capture assessment reads it, never the request's window).
+    pub(crate) fn observed_range(self) -> Option<(PacketTimestamp, PacketTimestamp)> {
+        Some((self.first_seen?, self.last_seen?))
     }
 }
 

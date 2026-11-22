@@ -28,5 +28,6 @@ pub use observation::{
     collect_observations, IssueKind, ObservationEvent, PacketIssue, PacketObservationAnalyzer,
 };
 pub use pipeline::{
-    AnalysisStage, ArtifactHandle, ArtifactReference, StageContext, StageDescriptor, StageOutcome,
+    AnalysisStage, ArtifactHandle, ArtifactInput, ArtifactReference, ArtifactValues, StageContext,
+    StageDescriptor, StageOutcome,
 };

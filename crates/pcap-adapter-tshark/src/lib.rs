@@ -14,7 +14,7 @@ mod process;
 
 pub use capability::TsharkCapability;
 pub use command::{OutputFormat, TsharkCommandSpec};
-pub use process::ProcessLimits;
+pub use process::{last_cancellation_latency_micros, ProcessLimits, MAX_STDERR_BYTES};
 
 use crate::capability::{probe, probe_fields, FieldCapabilities};
 use crate::decode::RecordDecoder;
@@ -112,6 +112,14 @@ impl TsharkAdapter {
 
     pub fn with_max_concurrent_processes(mut self, max: usize) -> Self {
         self.slots = Arc::new(Semaphore::new(max.clamp(1, 64)));
+        self
+    }
+
+    /// Ceiling on the stderr kept for one invocation's diagnostics
+    /// (PCAP-SD-013 section 9.3). Configuration may tighten the documented
+    /// default, never widen it.
+    pub fn with_max_stderr_bytes(mut self, max_stderr_bytes: usize) -> Self {
+        self.limits.max_stderr_bytes = max_stderr_bytes.clamp(1024, MAX_STDERR_BYTES);
         self
     }
 
@@ -588,6 +596,10 @@ mod tests {
         .expect_err("a cancelled analysis must fail");
         assert_eq!(error.kind(), AnalysisErrorKind::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(
+            last_cancellation_latency_micros() > 0,
+            "the cancellation latency is measurable"
+        );
         watcher.await.expect("canceller task panicked");
         let _ = std::fs::remove_dir_all(&dir);
     }

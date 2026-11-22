@@ -37,11 +37,15 @@ pub use execution::registry::{
     ProgressReporter, TaskCompletion, TaskOutcome, TaskRegistry, TaskReport, TaskResult,
     DEFAULT_CANCEL_GRACE, DEFAULT_MAX_TASKS,
 };
+pub use execution::run::{
+    PipelineRun, StageWiring, ANOMALY_TARGETS, DIAGNOSIS_TARGETS, FLOW_TARGETS, SESSION_TARGETS,
+};
 pub use execution::scan::{is_record_defect, scan, stop_reason, ScanReport};
 pub use execution::transport::{
     analyse_transport, FlowFactBook, TransportAnalysisConfig, TransportAnalysisOutcome,
     UdpAnalysisSummary, MAX_FACTS_PER_FLOW,
 };
+pub use report::ReportLimits;
 pub use services::capture::{CaptureFacts, CaptureService};
 pub use services::evidence::{
     EvidenceAnswer, EvidenceProvenance, EvidenceService, RelatedConclusion, MAX_RELATED_CONCLUSIONS,

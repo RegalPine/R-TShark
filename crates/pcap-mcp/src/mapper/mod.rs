@@ -12,9 +12,9 @@ use crate::dto::{
     FindingRow, FlowData, FlowRow, HttpExchangeRow, HypothesisRow, PacketDetailData,
     PacketPageData, PacketRow, Pagination, ProtocolFieldRow, ProtocolLayerRow, ProvenanceRow,
     RecommendationRow, RelatedAnomalyRow, RuleCoverageRow, ScopeRow, SessionBreakdownRow,
-    SessionData, SessionRow, StatisticsData, TaskAcceptedData, TaskProgressRow, TaskResultData,
-    TaskStatusData, TimeWindowRow, TimelineEventRefRow, TlsExchangeRow, Totals, TraceabilityRow,
-    UdpSummaryRow,
+    SessionData, SessionRow, StageRow, StatisticsData, TaskAcceptedData, TaskProgressRow,
+    TaskResultData, TaskStatusData, TimeWindowRow, TimelineEventRefRow, TlsExchangeRow, Totals,
+    TraceabilityRow, UdpSummaryRow,
 };
 use pcap_application::{
     CaptureFacts, FlowAnalysis, PacketPage, SessionAnalysis, TaskReport, TaskResult,
@@ -22,7 +22,7 @@ use pcap_application::{
 };
 use pcap_domain::{
     BidirectionalFlow, ByteCount, CaptureQualityAssessment, CategoryTotals, PacketCount,
-    PacketDetail, PacketRecord, ProtocolLayer, RankedCategory, TcpSessionObservation,
+    PacketDetail, PacketRecord, ProtocolLayer, RankedCategory, StageAttempt, TcpSessionObservation,
     TerminationReason, Timestamp,
 };
 use serde_json::Value;
@@ -199,6 +199,9 @@ pub fn page(capture_id: &str, page: &PacketPage) -> PacketPageData {
             limit: page.limit,
             returned: page.records.len() as u64,
             has_more: page.has_more,
+            continuation: page
+                .has_more
+                .then(|| page.offset.saturating_add(page.limit)),
         },
         completeness: page.result.completeness.as_str().to_owned(),
         records_processed: packets(page.result.records_processed),
@@ -492,7 +495,22 @@ pub fn task(report: &TaskReport) -> TaskStatusData {
         error: report.error.clone(),
         started_at: stamp(report.started_at),
         completed_at: report.completed_at.and_then(stamp),
+        stages: stage_rows(&report.stages),
     }
+}
+
+/// The stage history a status payload carries (PCAP-SD-009 §11.1): chain
+/// order, one row per attempt, the state word and the stop reason verbatim.
+fn stage_rows(attempts: &[StageAttempt]) -> Vec<StageRow> {
+    attempts
+        .iter()
+        .map(|attempt| StageRow {
+            stage_id: attempt.stage.as_str().to_owned(),
+            state: attempt.state.as_str().to_owned(),
+            attempt: attempt.attempt_number,
+            failure: attempt.failure.clone(),
+        })
+        .collect()
 }
 
 pub fn task_coverage(report: &TaskReport) -> Coverage {
@@ -593,6 +611,7 @@ pub fn task_page(report: &TaskReport, offset: u64, limit: u64) -> TaskResultData
             limit: limit as u64,
             returned: rows.len() as u64,
             has_more,
+            continuation: has_more.then(|| (offset as u64).saturating_add(limit as u64)),
         },
         items: rows,
         completeness: completeness_of(report).as_str().to_owned(),

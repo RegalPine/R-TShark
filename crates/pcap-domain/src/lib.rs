@@ -144,6 +144,7 @@ pub use shared::value_objects::{
 };
 pub use task::model::{TaskProgress, TaskStatus};
 pub use task::pipeline::{ArtifactKind, ArtifactLifecycle, StageKind};
+pub use task::stage_state::{StageAttempt, StageState};
 pub use timeline::event::{
     EventGroup, EventSource, EventType, TimelineEvent, TimelineEventId, TimelineScope,
 };

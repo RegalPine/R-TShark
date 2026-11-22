@@ -7,12 +7,15 @@
 //! error in this file is a wiring bug; a rule in this file would be a design bug.
 use pcap_adapter_filesystem::{AuthorizedAnalyzer, CaptureRoots};
 use pcap_adapter_tshark::{OutputFormat, TsharkAdapter};
+use pcap_application::execution::stages::RegistryError as StageAssemblyError;
 use pcap_application::{
-    AggregateLimits, AnomalyService, CaptureService, EvidenceService, ExchangeConfig, FlowService,
-    PacketService, SessionService, StatisticsService, TaskRegistry, TaskService,
+    AggregateLimits, CaptureService, EvidenceService, ExchangeConfig, PacketService, PipelineRun,
+    ReportLimits, SessionService, StageWiring, StatisticsService, TaskRegistry, TaskService,
     DEFAULT_CANCEL_GRACE, DEFAULT_MAX_TASKS, MAX_OFFSET,
 };
 use pcap_infrastructure::diagnosis::{BuiltinHypothesisRules, WeightedScoringPolicy};
+use pcap_infrastructure::resources::ResourceBudget;
+use pcap_infrastructure::security::SecurityPolicy;
 use pcap_infrastructure::{
     AppConfig, MemoryEvidenceRepository, RegistryError, RuleRegistry, RuleSet,
 };
@@ -44,14 +47,25 @@ pub enum CompositionError {
     NoEngine,
     #[error(transparent)]
     Rules(#[from] RegistryError),
+    #[error(transparent)]
+    Assembly(#[from] StageAssemblyError),
 }
 
 /// Builds adapters, services and the protocol handler from one configuration.
 pub async fn build(config: &AppConfig) -> Result<Application, CompositionError> {
+    // The [security] section states the policy the boundary enforces
+    // (PCAP-SD-013 §5.1/§5.4/§15.1): the capture size bound is the stricter
+    // of the two sections that name one, and links and external paths are
+    // refused unless the deployment explicitly grants them. §15.2 keeps the
+    // tools from ever widening what is stated here.
+    let security =
+        SecurityPolicy::from_config(&config.security, config.filesystem.max_capture_file_bytes);
     let roots = CaptureRoots::with_max_file_bytes(
         config.filesystem.allowed_roots.clone(),
-        config.filesystem.max_capture_file_bytes,
-    )?;
+        security.max_capture_file_bytes,
+    )?
+    .with_symlinks(security.allow_symlinks)
+    .with_external_paths(security.allow_external_paths);
     let engine = build_engine(config).await?;
     // The authorization boundary wraps the engine, so no use case can reach a
     // file that a capture root does not cover. One boundary serves every port:
@@ -60,13 +74,16 @@ pub async fn build(config: &AppConfig) -> Result<Application, CompositionError> 
     let metadata: Arc<dyn CaptureMetadataReader> = Arc::new(roots);
 
     let limits = limits(config);
+    // The budget the deployment runs under (A5.7, DR-022): one struct that
+    // the admission control, the stage width and the paging bounds all read.
+    let budget = ResourceBudget::from_config(&config.resources);
     let packets = Arc::new(
         PacketService::new(summary_port(&analyzer), detail_port(&analyzer)).with_limits(limits),
     );
-    // Statistics, sessions and flows additionally consult the observation port
-    // so the transport-behaviour section (PCAP-PLAN-001 §4-A1.11) can be filled
-    // from the same authorized engine. PacketService deliberately stays without
-    // it: the packet-listing tools do not report behaviour.
+    // Statistics additionally consults the observation port so the
+    // transport-behaviour section (PCAP-PLAN-001 §4-A1.11) can be filled
+    // from the same authorized engine. PacketService deliberately stays
+    // without it: the packet-listing tools do not report behaviour.
     let statistics = Arc::new(
         StatisticsService::new(summary_port(&analyzer))
             .with_observation(observe_port(&analyzer))
@@ -78,12 +95,8 @@ pub async fn build(config: &AppConfig) -> Result<Application, CompositionError> 
             .with_exchanges(ExchangeConfig::default())
             .with_limits(limits),
     );
-    let flows = Arc::new(
-        FlowService::new(summary_port(&analyzer))
-            .with_observation(observe_port(&analyzer))
-            .with_limits(limits),
-    );
-    let captures = Arc::new(CaptureService::new(metadata).with_info_port(info_port(&analyzer)));
+    let captures =
+        Arc::new(CaptureService::new(Arc::clone(&metadata)).with_info_port(info_port(&analyzer)));
     // Detection is wired the way every other use case is: the same authorized
     // engine behind the ports, the configured `[detection]` block resolved into
     // the rule set that judges, and one evidence store both the run writes its
@@ -92,34 +105,48 @@ pub async fn build(config: &AppConfig) -> Result<Application, CompositionError> 
         EvidenceService::new(Arc::new(MemoryEvidenceRepository::new()))
             .with_detail_port(detail_port(&analyzer)),
     );
-    let anomalies = Arc::new(
-        AnomalyService::new(summary_port(&analyzer), rule_set(config)?)
-            .with_observation(observe_port(&analyzer))
-            .with_exchange_config(ExchangeConfig::default())
-            .with_limits(limits)
-            .with_evidence(Arc::clone(&evidence)),
-    );
-    // Diagnosis rides the same task registry (R-07: one Stage, not a second
-    // path): the built-in templates generate the candidates, the weighted
-    // scoring policy judges them, and the `[diagnostic]` bounds become the
-    // run's limits and the admission cap `start_diagnosis` enforces.
+    // One run engine serves every analysis (R-07: one Stage, not a second
+    // path): the wiring names the nine implementations one deployment runs,
+    // the pipeline validates the assembly once at startup, and every task
+    // body — and the synchronous session answer — drives it. The built-in
+    // templates generate the diagnosis candidates, the weighted scoring
+    // policy judges them, and the `[diagnostic]` bounds become the run's
+    // limits and the admission cap `start_diagnosis` enforces.
+    let wiring = StageWiring {
+        metadata: Arc::clone(&metadata),
+        analyzer: summary_port(&analyzer),
+        observation: Some(observe_port(&analyzer)),
+        rules: rule_set(config)?,
+        exchanges: ExchangeConfig::default(),
+        diagnosis_rules: Arc::new(BuiltinHypothesisRules),
+        diagnosis_policy: Arc::new(WeightedScoringPolicy::with_limits(diagnostic_limits(
+            config,
+        ))),
+        limits,
+        evidence: Some(Arc::clone(&evidence)),
+        report_limits: report_limits(config),
+        timeline_limits: diagnostic_limits(config),
+        stage_width: budget.max_concurrent_stages,
+    };
+    let pipeline: Arc<PipelineRun> = Arc::new(wiring.pipeline()?);
     let tasks = Arc::new(
         TaskService::new(
-            Arc::new(TaskRegistry::with_limits(
-                DEFAULT_MAX_TASKS,
-                grace(config, DEFAULT_CANCEL_GRACE),
-            )),
-            flows,
-            Arc::clone(&sessions),
-            anomalies,
+            Arc::new(
+                TaskRegistry::with_limits(DEFAULT_MAX_TASKS, grace(config, DEFAULT_CANCEL_GRACE))
+                    // PCAP-SD-009 §6.2's Task Timeout row: `[resources]
+                    // max_execution_seconds` is the outer bound every task runs
+                    // under; the registry fires the token when it runs out.
+                    .with_deadline(Duration::from_secs(
+                        config.resources.max_execution_seconds.max(1),
+                    ))
+                    // PCAP-SD-012 §5.1-§5.3 (DR-022/023): starts past the
+                    // running cap queue as Pending; starts past the queue cap
+                    // are refused outright.
+                    .with_admission(budget.max_concurrent_tasks, budget.max_queued_tasks),
+            ),
+            pipeline,
         )
-        .with_diagnosis(
-            Arc::new(BuiltinHypothesisRules),
-            Arc::new(WeightedScoringPolicy::with_limits(diagnostic_limits(
-                config,
-            ))),
-            config.diagnostic.max_concurrent_diagnostics as usize,
-        ),
+        .with_diagnosis(config.diagnostic.max_concurrent_diagnostics as usize),
     );
     let server = PcapMcp::new(Services {
         handlers: Handlers {
@@ -205,6 +232,7 @@ async fn build_engine(config: &AppConfig) -> Result<Arc<TsharkAdapter>, Composit
             config.resources.max_output_bytes,
         )
         .with_channel_capacity(config.resources.channel_capacity)
+        .with_max_stderr_bytes(config.resources.max_stderr_bytes)
         .with_max_concurrent_processes(config.resources.max_concurrent_processes)
         .with_max_packet_limit(config.analysis.max_packet_limit)
         .with_output_format_str(&config.tshark.default_output_format)?;
@@ -230,17 +258,35 @@ async fn build_engine(config: &AppConfig) -> Result<Arc<TsharkAdapter>, Composit
     Ok(Arc::new(engine))
 }
 
-/// Budgets an aggregation may not exceed, whichever section stated them.
+/// Budgets an aggregation may not exceed, whichever section stated them
+/// (DR-022: the budget is the single source of the admission and capacity
+/// facts, so the aggregation bounds read it too).
 fn limits(config: &AppConfig) -> AggregateLimits {
+    let budget = ResourceBudget::from_config(&config.resources);
     let page = config
         .analysis
         .max_page_size
-        .min(config.resources.max_page_size);
+        .min(config.resources.max_page_size)
+        .min(budget.mcp_max_list_limit);
     AggregateLimits {
         max_records: config.analysis.max_packet_limit,
         max_page_size: page,
         max_offset: MAX_OFFSET,
+        max_tracked_flows: budget.max_tracked_flows,
+        max_sessions: budget.max_sessions,
         ..AggregateLimits::default()
+    }
+}
+
+/// The `[report]` bounds the report stage fills within (PCAP-SD-007 §16).
+fn report_limits(config: &AppConfig) -> ReportLimits {
+    let report = &config.report;
+    ReportLimits {
+        max_timeline_events: report.max_timeline_events as usize,
+        max_observations: report.max_observations as usize,
+        max_anomalies: report.max_anomalies as usize,
+        max_findings: report.max_findings as usize,
+        max_evidence_references: report.max_evidence_references as usize,
     }
 }
 
@@ -257,17 +303,29 @@ fn diagnostic_limits(config: &AppConfig) -> DiagnosticLimits {
     }
 }
 
-/// Page and result bounds the protocol layer enforces on a caller.
+/// Page and result bounds the protocol layer enforces on a caller. The MCP
+/// list keys (PCAP-SD-012 §14) cap what a client gets when it names no limit
+/// and the largest list it may ask for, whichever key is stricter.
 fn bounds(config: &AppConfig) -> Bounds {
+    let budget = ResourceBudget::from_config(&config.resources);
     let page = config
         .analysis
         .max_page_size
-        .min(config.resources.max_page_size);
+        .min(config.resources.max_page_size)
+        .min(budget.mcp_max_list_limit);
     Bounds {
-        default_page_size: config.analysis.default_page_size.min(page),
+        default_page_size: config
+            .analysis
+            .default_page_size
+            .min(page)
+            .min(budget.mcp_default_list_limit),
         max_page_size: page,
         max_offset: MAX_OFFSET,
-        default_result_limit: config.analysis.default_page_size.min(page),
+        default_result_limit: config
+            .analysis
+            .default_page_size
+            .min(page)
+            .min(budget.mcp_default_list_limit),
         max_result_limit: page,
     }
 }
@@ -302,8 +360,10 @@ mod tests {
         let config = configured(&temp_root("bounds"));
         let application = build(&config).await.expect("wired");
         let bounds = application.server.bounds();
-        assert_eq!(bounds.max_page_size, 1000);
-        assert_eq!(bounds.default_page_size, 100);
+        // PCAP-SD-012 §14's MCP list keys cap the pages: the configured 1000
+        // collapses to 500 and the default to 50.
+        assert_eq!(bounds.max_page_size, 500);
+        assert_eq!(bounds.default_page_size, 50);
         assert_eq!(bounds.max_offset, MAX_OFFSET);
         assert_eq!(
             application.grace,
@@ -320,7 +380,7 @@ mod tests {
             bounds.max_page_size, 250,
             "the resource budget caps the page"
         );
-        assert_eq!(bounds.default_page_size, 100);
+        assert_eq!(bounds.default_page_size, 50);
     }
 
     #[tokio::test]

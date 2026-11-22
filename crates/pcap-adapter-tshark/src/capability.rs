@@ -96,6 +96,8 @@ pub async fn probe(
 ) -> Result<TsharkCapability, AnalysisError> {
     let mut child = Command::new(executable)
         .arg("--version")
+        .env_clear()
+        .envs(crate::process::minimal_environment())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -315,6 +317,8 @@ pub async fn probe_fields(
 ) -> Result<FieldCapabilities, AnalysisError> {
     let mut child = Command::new(executable)
         .args(crate::command::TsharkCommandSpec::fields_probe())
+        .env_clear()
+        .envs(crate::process::minimal_environment())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

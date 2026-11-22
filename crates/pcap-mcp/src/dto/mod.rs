@@ -264,6 +264,11 @@ pub struct Pagination {
     pub returned: u64,
     /// Measured by reading one record past the page, never guessed.
     pub has_more: bool,
+    /// The offset that continues this page when `has_more` holds
+    /// (PCAP-SD-010 §10.3's explicit truncation marker); absent when the
+    /// page is the last one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<u64>,
 }
 
 /// `packet_list` and `packet_search` payload.
@@ -565,6 +570,17 @@ pub struct TaskProgressRow {
     pub failed: u64,
 }
 
+/// One stage's recorded attempt in a task's history (PCAP-SD-009 §11.1):
+/// which stage, what state it reached, which try, and why it stopped.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StageRow {
+    pub stage_id: String,
+    pub state: String,
+    pub attempt: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+}
+
 /// `task_get_status` and `task_cancel` payload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TaskStatusData {
@@ -580,6 +596,10 @@ pub struct TaskStatusData {
     pub error: Option<String>,
     pub started_at: Option<String>,
     pub completed_at: Option<String>,
+    /// The task's stage history (PCAP-SD-009 §11.1), in chain order; absent
+    /// while no run has reported its attempts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<StageRow>,
 }
 
 /// A page of a finished task's rows, read through a resource.
@@ -1169,6 +1189,7 @@ mod tests {
                 limit: 20,
                 returned: 0,
                 has_more: false,
+                continuation: None,
             },
             completeness: "complete".to_owned(),
             records_processed: 10,

@@ -44,12 +44,23 @@ impl<T: PacketObservationAnalyzer + PacketAnalyzer + PacketDetailAnalyzer + Capt
 pub struct CaptureRoot {
     root: PathBuf,
     max_file_bytes: u64,
+    /// Whether a capture may arrive through a symbolic link (PCAP-SD-013
+    /// section 5.4's default refusal): a replacement under the link cannot
+    /// swap the file that ends up read.
+    allow_symlinks: bool,
 }
 
 /// Every directory the server is allowed to read captures from.
 #[derive(Clone, Debug)]
 pub struct CaptureRoots {
     roots: Vec<CaptureRoot>,
+    /// The external grant ([security].allow_external_paths, PCAP-SD-013
+    /// section 5.1): false keeps the allow-list absolute; true authorizes a
+    /// named absolute file outside every root, still under the same link
+    /// policy and the size bound the roots state.
+    allow_external: bool,
+    allow_symlinks: bool,
+    max_file_bytes: u64,
 }
 
 impl CaptureRoots {
@@ -70,7 +81,31 @@ impl CaptureRoots {
                 "at least one capture root is required".into(),
             ));
         }
-        Ok(Self { roots })
+        Ok(Self {
+            roots,
+            allow_external: false,
+            allow_symlinks: false,
+            max_file_bytes,
+        })
+    }
+
+    /// States the symbolic-link policy every root enforces (PCAP-SD-013
+    /// section 5.4's default refusal).
+    pub fn with_symlinks(mut self, allow: bool) -> Self {
+        self.allow_symlinks = allow;
+        self.roots = self
+            .roots
+            .into_iter()
+            .map(|root| root.with_symlinks(allow))
+            .collect();
+        self
+    }
+
+    /// States the external-path policy (PCAP-SD-013 section 5.1's
+    /// allow_external_paths): refused unless the deployment grants it.
+    pub fn with_external_paths(mut self, allow: bool) -> Self {
+        self.allow_external = allow;
+        self
     }
 
     /// Resolves a requested source inside one of the authorized roots.
@@ -94,6 +129,13 @@ impl CaptureRoots {
                 }
             }
         }
+        // The deployment may trade the allow-list for an explicit external
+        // grant (section 5.1's allow_external_paths): a named absolute file is
+        // then authorized outside every root, under the same link policy and
+        // the size bound the roots state. Any other miss stays refused.
+        if self.allow_external && source.path.is_absolute() {
+            return self.authorize_external(source);
+        }
         refusal.map_or_else(
             || {
                 Err(AnalysisError::AccessDenied(
@@ -102,6 +144,39 @@ impl CaptureRoots {
             },
             |(error, _)| Err(error),
         )
+    }
+
+    /// Authorizes one named absolute file outside every root under the
+    /// external grant: the same link refusal, existence and size checks as an
+    /// in-root path, so a grant widens where a capture may come from, never
+    /// how it is checked.
+    fn authorize_external(&self, source: &CaptureSource) -> Result<PathBuf, AnalysisError> {
+        refuse_link(self.allow_symlinks, &source.path, &source.path)?;
+        let path = std::fs::canonicalize(&source.path).map_err(|e| {
+            AnalysisError::CaptureNotFound(format!("capture file is unavailable: {e}"))
+        })?;
+        if !path.is_file() {
+            return Err(AnalysisError::AccessDenied(
+                "capture path is outside the authorized root or is not a file".into(),
+            ));
+        }
+        let meta = std::fs::metadata(&path)
+            .map_err(|_| AnalysisError::CaptureNotFound("capture metadata unavailable".into()))?;
+        if self.max_file_bytes > 0 && meta.len() > self.max_file_bytes {
+            tracing::warn!(
+                capture_id = %source.path.display(),
+                file_bytes = meta.len(),
+                limit_bytes = self.max_file_bytes,
+                reason = "file_too_large",
+                "capture.access.denied"
+            );
+            return Err(AnalysisError::ResourceLimit(format!(
+                "capture file of {} bytes exceeds the authorized limit of {} bytes",
+                meta.len(),
+                self.max_file_bytes
+            )));
+        }
+        Ok(path)
     }
 
     pub fn roots(&self) -> impl Iterator<Item = &Path> {
@@ -128,7 +203,15 @@ impl CaptureRoot {
         Ok(Self {
             root,
             max_file_bytes,
+            allow_symlinks: false,
         })
+    }
+
+    /// States whether a capture may arrive through a symbolic link
+    /// (PCAP-SD-013 section 5.4's default refusal).
+    pub fn with_symlinks(mut self, allow: bool) -> Self {
+        self.allow_symlinks = allow;
+        self
     }
 
     /// Canonicalizes the candidate and proves it stays inside this root.
@@ -138,6 +221,11 @@ impl CaptureRoot {
         } else {
             self.root.join(&source.path)
         };
+        // Section 5.4's default refusal: a linked path is turned away before
+        // it resolves, so what is read is the file that was named. Only the
+        // named path is inspected — the root itself was canonicalized at
+        // construction, so macOS's temporary-directory link never trips it.
+        refuse_link(self.allow_symlinks, &source.path, &candidate)?;
         let path = std::fs::canonicalize(candidate).map_err(|e| {
             AnalysisError::CaptureNotFound(format!("capture file is unavailable: {e}"))
         })?;
@@ -182,6 +270,32 @@ impl CaptureRoot {
     pub fn path(&self) -> &Path {
         &self.root
     }
+}
+
+/// Section 5.4's default refusal: a linked named path is turned away before it
+/// resolves, so what is read is the file that was named.
+fn refuse_link(
+    allow_symlinks: bool,
+    capture_id: &Path,
+    candidate: &Path,
+) -> Result<(), AnalysisError> {
+    if !allow_symlinks
+        && std::fs::symlink_metadata(candidate)
+            .map(|meta| meta.file_type().is_symlink())
+            .unwrap_or(false)
+    {
+        // The requested identifier is logged, never the resolved path.
+        tracing::warn!(
+            capture_id = %capture_id.display(),
+            reason = "symbolic_link_refused",
+            "capture.access.denied"
+        );
+        return Err(AnalysisError::AccessDenied(
+            "capture path arrives through a symbolic link, which the security policy refuses"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 pub fn capture_root_from(path: &Path) -> Result<CaptureRoot, AnalysisError> {
@@ -482,6 +596,71 @@ mod tests {
         // Roots are canonicalized, so macOS temporary directories resolve their symlink.
         assert_eq!(path, dir.canonicalize().expect("root").join("ok.pcap"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_inside_the_root_is_refused_by_default() {
+        let dir = temp_dir("symlink-default");
+        write_capture(&dir, "real.pcap", PCAP, &[0; 64]);
+        std::os::unix::fs::symlink(dir.join("real.pcap"), dir.join("linked.pcap"))
+            .expect("create the link");
+        let roots =
+            CaptureRoots::with_max_file_bytes(vec![dir.clone()], 0).expect("authorized roots");
+        let error = roots
+            .authorize(&CaptureSource::new("linked.pcap"))
+            .expect_err("the linked path is refused by default");
+        assert_eq!(error.kind(), pcap_ports::AnalysisErrorKind::AccessDenied);
+        assert!(error.to_string().contains("symbolic link"));
+        roots
+            .authorize(&CaptureSource::new("real.pcap"))
+            .expect("the named file is no link");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_allowed_symlink_resolves_inside_the_root() {
+        let dir = temp_dir("symlink-allowed");
+        write_capture(&dir, "real.pcap", PCAP, &[0; 64]);
+        std::os::unix::fs::symlink(dir.join("real.pcap"), dir.join("linked.pcap"))
+            .expect("create the link");
+        let roots = CaptureRoots::with_max_file_bytes(vec![dir.clone()], 0)
+            .expect("authorized roots")
+            .with_symlinks(true);
+        let path = roots
+            .authorize(&CaptureSource::new("linked.pcap"))
+            .expect("the deployment allowed links");
+        assert_eq!(path, dir.canonicalize().expect("root").join("real.pcap"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_external_path_is_refused_unless_the_deployment_grants_it() {
+        let (dir, roots) = fixture("external-refused", 0);
+        let outside = temp_dir("external-outside");
+        write_capture(&outside, "secret.pcap", PCAP, &[0; 8]);
+        let external = outside.join("secret.pcap");
+        let error = roots
+            .authorize(&CaptureSource::new(external.display().to_string()))
+            .expect_err("an external path is refused by default");
+        assert_eq!(error.kind(), pcap_ports::AnalysisErrorKind::AccessDenied);
+        // The grant ([security].allow_external_paths) widens where a capture
+        // may come from, never how it is checked.
+        let granted = CaptureRoots::with_max_file_bytes(vec![dir.clone()], 1024)
+            .expect("authorized roots")
+            .with_external_paths(true);
+        let path = granted
+            .authorize(&CaptureSource::new(external.display().to_string()))
+            .expect("the deployment grants external paths");
+        assert_eq!(path, external.canonicalize().expect("resolve the file"));
+        let big = write_capture(&outside, "big.pcap", PCAP, &[0; 2048]);
+        let error = granted
+            .authorize(&CaptureSource::new(big.display().to_string()))
+            .expect_err("an external file still answers to the size bound");
+        assert_eq!(error.kind(), pcap_ports::AnalysisErrorKind::ResourceLimit);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[test]

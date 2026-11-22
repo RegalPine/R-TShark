@@ -205,12 +205,17 @@ mod tests {
     use super::*;
     use futures::stream;
     use pcap_application::{
-        AnomalyService, FlowService, SessionService, TaskRegistry, TaskResult, TaskService,
+        AggregateLimits, ExchangeConfig, ReportLimits, StageWiring, TaskRegistry, TaskResult,
+        TaskService,
     };
     use pcap_domain::{
-        ByteCount, DissectionStatus, Endpoint, PacketNumber, PacketRecord, Timestamp,
+        ByteCount, CaptureFormat, DissectionStatus, Endpoint, PacketNumber, PacketRecord, Timestamp,
     };
-    use pcap_ports::{AnalysisError, PacketAnalyzer, PacketStreamQuery};
+    use pcap_infrastructure::diagnosis::{BuiltinHypothesisRules, WeightedScoringPolicy};
+    use pcap_ports::{
+        AnalysisError, CaptureMetadata, CaptureMetadataReader, DiagnosticLimits, PacketAnalyzer,
+        PacketStreamQuery,
+    };
     use std::sync::Arc;
     use tokio_util::sync::CancellationToken;
 
@@ -260,18 +265,51 @@ mod tests {
         }
     }
 
+    /// Capture facts for the fixture, so the run's first stage validates and
+    /// the record stage is what the drain actually has to stop.
+    struct FixtureMetadata;
+
+    impl CaptureMetadataReader for FixtureMetadata {
+        fn inspect(&self, capture_path: &str) -> Result<CaptureMetadata, AnalysisError> {
+            let file_name = capture_path
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(capture_path);
+            Ok(CaptureMetadata {
+                file_name: file_name.to_owned(),
+                file_size: ByteCount(4_096),
+                format: CaptureFormat::PcapNg,
+                content_hash: None,
+            })
+        }
+    }
+
     fn tasks() -> Arc<TaskService> {
-        let engine: Arc<dyn PacketAnalyzer> = Arc::new(Endless);
+        let wiring = StageWiring {
+            metadata: Arc::new(FixtureMetadata) as Arc<dyn CaptureMetadataReader>,
+            analyzer: Arc::new(Endless),
+            observation: None,
+            rules: crate::composition::builtin_rules(),
+            exchanges: ExchangeConfig::default(),
+            diagnosis_rules: Arc::new(BuiltinHypothesisRules),
+            diagnosis_policy: Arc::new(WeightedScoringPolicy::with_spec_limits()),
+            limits: AggregateLimits::default(),
+            evidence: None,
+            report_limits: ReportLimits {
+                max_timeline_events: 1_000,
+                max_observations: 100,
+                max_anomalies: 100,
+                max_findings: 100,
+                max_evidence_references: 100,
+            },
+            timeline_limits: DiagnosticLimits::spec(),
+            // The specification default width (PCAP-SD-012 §14's per-task
+            // stage cap is what composition names).
+            stage_width: 4,
+        };
         Arc::new(TaskService::new(
             Arc::new(TaskRegistry::new()),
-            Arc::new(FlowService::new(Arc::clone(&engine))),
-            Arc::new(SessionService::new(Arc::clone(&engine))),
-            // The fourth collaborator a production wiring always has: a detector
-            // over the same engine, so a shutdown test stops the real service set.
-            Arc::new(AnomalyService::new(
-                engine,
-                crate::composition::builtin_rules(),
-            )),
+            Arc::new(wiring.pipeline().expect("the assembly validates")),
         ))
     }
 

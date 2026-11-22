@@ -13,6 +13,9 @@ path = "../pcap-domain"
 [dependencies.pcap-ports]
 path = "../pcap-ports"
 
+[dependencies.pcap-infrastructure]
+path = "../pcap-infrastructure"
+
 [dependencies]
 tokio.workspace = true
 serde_json.workspace = true
