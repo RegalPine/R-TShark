@@ -316,16 +316,26 @@ fn the_expected_protocols_are_read_out_of_the_frames() {
             continue;
         }
         // The same bytes-level claim `samples.rs` makes: Ethernet carrying IPv4
-        // carrying the declared transport, read out of the frame rather than
-        // trusted from a name.
-        let expected_proto: u8 = if protocols.contains(&"UDP") { 17 } else { 6 };
+        // carrying one of the declared transports, read out of the frame rather
+        // than trusted from a name. A mixed sample declares both, so the set —
+        // not a single guess — decides what a frame may carry.
+        let mut transports: Vec<u8> = Vec::new();
+        if protocols.contains(&"TCP") {
+            transports.push(6);
+        }
+        if protocols.contains(&"UDP") {
+            transports.push(17);
+        }
+        assert!(
+            !transports.is_empty(),
+            "{id}: a non-empty sample declares a transport"
+        );
         for frame in &frames {
             assert_eq!(frame[12..14], [0x08, 0x00], "{id}: ethertype is IPv4");
             assert_eq!(frame[14], 0x45, "{id}: IPv4 with a 20 byte header");
-            assert_eq!(
-                frame[14 + 9],
-                expected_proto,
-                "{id}: next protocol matches the declared transport",
+            assert!(
+                transports.contains(&frame[14 + 9]),
+                "{id}: next protocol matches a declared transport",
             );
         }
     }

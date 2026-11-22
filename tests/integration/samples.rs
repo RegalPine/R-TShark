@@ -155,7 +155,9 @@ fn the_expected_record_counts_are_read_back_out_of_the_container() {
     for sample in &samples {
         let bytes = committed(sample);
         let counted = count_records(&bytes);
-        if sample.format == "pcap" {
+        // Both containers count through the same scanner: a pcapng sample
+        // walks the blocks, an unknown format has nothing to count.
+        if sample.format == "pcap" || sample.format == "pcapng" {
             assert_eq!(
                 counted.complete, sample.packet_count,
                 "{}: records the container actually holds",

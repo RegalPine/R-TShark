@@ -1,0 +1,27 @@
+{
+  "sample_id": "PCAP-TEST-057",
+  "file_name": "high-flow-count.pcap",
+  "category": "performance",
+  "format": "PCAP",
+  "description": "Eight short TCP conversations, one server address each, all inside one file",
+  "source": "synthesized by tests/fixtures/synth.rs::high_flow_count, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [
+    "Ethernet",
+    "IPv4",
+    "TCP"
+  ],
+  "expected_packets": 56,
+  "expected_flows": 8,
+  "expected_sessions": 8,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "PARTIAL_ANALYSIS",
+  "sha256": "dfc81746a7733e537fffc233158c5671f0b4fb505ea32a3943a2978fee7f586c",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "The SD-014 §4.3 sample 022 shape: eight unique five-tuples in one container, which is what high_flow_count has to prove without inventing an address pool the engine would have to reason about. Each conversation opens, answers and closes in seven records. Cross-reference: sample.yaml document high-flow-count-001."
+}

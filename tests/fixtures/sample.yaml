@@ -579,3 +579,55 @@ expected:
     - HTTP
 license: project-test-fixture
 generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: mixed-protocol-001
+file: mixed-protocol.pcap
+category: basic
+format: pcap
+description: One TCP/HTTP conversation and one UDP/DNS conversation sharing the same file
+sha256: c40a7a0e70fe0df735b402b14a4e5f6bfbb9542ea9610f87b5e25882924366b3
+size_bytes: 786
+expected:
+  packet_count: 9
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+    - UDP
+    - HTTP
+    - DNS
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: high-flow-count-001
+file: high-flow-count.pcap
+category: performance
+format: pcap
+description: Eight short TCP conversations, one server address each, all inside one file
+sha256: dfc81746a7733e537fffc233158c5671f0b4fb505ea32a3943a2978fee7f586c
+size_bytes: 4184
+expected:
+  packet_count: 56
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)
+---
+sample_id: large-capture-001
+file: large-capture.pcapng
+category: large
+format: pcapng
+description: One HTTP conversation of 105 frames written as pcapng, twin of the classic large shape
+sha256: a4815f72073386bd2107cdfb1609402b8e7704f871cd0b27f6fb1838de4cff74
+size_bytes: 13300
+expected:
+  packet_count: 105
+  protocols:
+    - Ethernet
+    - IPv4
+    - TCP
+    - HTTP
+license: project-test-fixture
+generator: tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)

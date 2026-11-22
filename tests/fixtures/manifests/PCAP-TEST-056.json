@@ -1,0 +1,30 @@
+{
+  "sample_id": "PCAP-TEST-056",
+  "file_name": "mixed-protocol.pcap",
+  "category": "basic",
+  "format": "PCAP",
+  "description": "One TCP/HTTP conversation and one UDP/DNS conversation recorded in the same file",
+  "source": "synthesized by tests/fixtures/synth.rs::mixed_protocol, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [
+    "Ethernet",
+    "IPv4",
+    "TCP",
+    "UDP",
+    "HTTP",
+    "DNS"
+  ],
+  "expected_packets": 9,
+  "expected_flows": 2,
+  "expected_sessions": 2,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "PARTIAL_ANALYSIS",
+  "sha256": "c40a7a0e70fe0df735b402b14a4e5f6bfbb9542ea9610f87b5e25882924366b3",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "The SD-014 §4.3 sample 017 shape: two conversations of different transports share one container, which is what mixed-protocol has to prove. The TCP side opens, answers and closes; the DNS side runs a query and its answer on UDP while the TCP one winds down. Cross-reference: sample.yaml document mixed-protocol-001."
+}

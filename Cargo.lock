@@ -617,6 +617,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "futures",
+ "pcap-application",
  "pcap-domain",
  "pcap-ports",
  "serde",

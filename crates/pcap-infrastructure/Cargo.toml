@@ -16,6 +16,11 @@ harness = false
 [dependencies.pcap-ports]
 path = "../pcap-ports"
 
+[dev-dependencies.pcap-application]
+# The bench drives the one chain the shipped server runs (A6.5): the same
+# analyse functions the task bodies drive, over the datasets §15.1 names.
+path = "../pcap-application"
+
 [dependencies.pcap-domain]
 path = "../pcap-domain"
 

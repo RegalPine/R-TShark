@@ -793,6 +793,227 @@ fn a_truncated_reading_degrades_the_conclusion_to_indeterminate() {
     assert_every_claim_resolves(&outcome);
 }
 
+/// DNS 请求超时叠加单侧抓包（REQ-006 §12.1-4）：查询发出去了，响应始终未
+/// 见，而捕获本身只保留单向流量——安静不能证明解析器没有应答（SD-014
+/// §14.6），HYP-DNS-001 被武装但结论降级为 INDETERMINATE，原因指向单向
+/// 边界，限制由结构化条目陈述。
+#[test]
+fn a_dns_timeout_on_a_one_way_capture_cannot_be_read_as_a_dead_server() {
+    let mut waiting = dns(1, 0);
+    waiting.state = ExchangeState::Incomplete;
+    waiting.quality = ExchangeQuality::IncompleteCapture;
+    waiting.response_code = None;
+    waiting.response_packet = None;
+    waiting.completed_at = None;
+    waiting.rtt_micros = None;
+    let mut scenario = Scenario::new().with_dns(waiting);
+    scenario.quality.directionality = ObservationDirectionality::Unidirectional;
+    let (detection, exchanges) = detect(&scenario);
+    assert!(
+        detection
+            .findings
+            .iter()
+            .any(|finding| finding.anomaly_type == AnomalyType::DnsTimeout),
+        "the detection layer saw the unanswered query"
+    );
+    let outcome = diagnose(&detection, &exchanges, &scenario.quality);
+
+    // 假设：无响应模板被武装，但单向捕获的质量模板也同时在场。
+    assert!(
+        outcome
+            .hypotheses
+            .iter()
+            .any(|hypothesis| hypothesis.template_rule == Some("HYP-DNS-001")),
+        "the unanswered query arms the request-without-response template"
+    );
+    assert_eq!(
+        outcome.result.overall_status.as_str(),
+        "INDETERMINATE",
+        "a one-way capture cannot vouch for the missing answer (R-08)"
+    );
+    let conclusion = outcome
+        .findings
+        .first()
+        .expect("an armed hypothesis still produces a stated outcome");
+    assert_eq!(
+        conclusion
+            .indeterminate_reason
+            .map(|reason| reason.as_str()),
+        Some("unidirectional_capture"),
+        "the reason names the direction boundary, not a dead resolver"
+    );
+    assert!(
+        outcome
+            .limitations
+            .iter()
+            .any(|limitation| limitation.kind.as_str() == "UNIDIRECTIONAL_ONLY"),
+        "the run states the one-sided limitation beside the degraded conclusion"
+    );
+    assert_every_claim_resolves(&outcome);
+}
+
+/// 握手成功后的持续重传叠加高时延（REQ-006 §12.1-6，SD-014 §14.5）：同一
+/// 条会话上零窗持续、发送端填满通告窗口与重传并存，接收端拥塞模板以两份
+/// 窗口证据胜出——重传被报告为观测，不被直接等同于链路丢包。
+#[test]
+fn persistent_retransmissions_over_a_slow_connection_select_the_window_cause() {
+    let mut congested = established();
+    congested.zero_window_runs = 1;
+    congested.zero_window_micros = 2_000_000;
+    congested.window_full_packets = 4;
+    congested.rtt = RttStatistics {
+        samples: 8,
+        min_micros: Some(250_000),
+        max_micros: Some(410_000),
+        mean_micros: Some(300_000),
+        ..RttStatistics::default()
+    };
+    let facts = vec![
+        TcpBehaviourFact::ZeroWindow {
+            packet_number: Some(13),
+            consecutive: 2,
+            duration_micros: Some(2_000_000),
+        },
+        TcpBehaviourFact::WindowFull {
+            packet_number: 11,
+            granted: 4_000,
+            outstanding_bytes: 4_000,
+        },
+        TcpBehaviourFact::WindowFull {
+            packet_number: 12,
+            granted: 4_000,
+            outstanding_bytes: 4_000,
+        },
+        TcpBehaviourFact::WindowFull {
+            packet_number: 14,
+            granted: 4_000,
+            outstanding_bytes: 4_000,
+        },
+        TcpBehaviourFact::WindowFull {
+            packet_number: 15,
+            granted: 4_000,
+            outstanding_bytes: 4_000,
+        },
+        TcpBehaviourFact::Retransmitted {
+            packet_number: 5,
+            sequence: 2_000,
+            bytes: 1_000,
+            index: 1,
+        },
+        TcpBehaviourFact::Retransmitted {
+            packet_number: 7,
+            sequence: 4_000,
+            bytes: 1_000,
+            index: 2,
+        },
+    ];
+    let scenario = Scenario::new().with_flow(5_001, congested, facts);
+    let (detection, exchanges) = detect(&scenario);
+    assert!(
+        detection
+            .findings
+            .iter()
+            .any(|finding| finding.anomaly_type == AnomalyType::TcpRetransmission),
+        "the retransmissions are reported as observations"
+    );
+    assert!(
+        detection
+            .findings
+            .iter()
+            .any(|finding| finding.anomaly_type == AnomalyType::TcpZeroWindow),
+        "the persistent zero window is reported beside them"
+    );
+    let outcome = diagnose(&detection, &exchanges, &scenario.quality);
+
+    // 选拔按模板找，不按候选序号：本场景有两个模板被武装，序号不承载语义。
+    let winner = outcome
+        .hypotheses
+        .iter()
+        .find(|hypothesis| hypothesis.template_rule == Some("HYP-TCP-003"))
+        .expect("the zero-window evidence arms the receiver-congestion template");
+    assert_eq!(
+        outcome.result.hypothesis_ranking[0].hypothesis_id, winner.id,
+        "the receiver-window evidence wins the competition on this combination"
+    );
+    assert_selected_with_support(&outcome, "HYP-TCP-003");
+    // §14.5 的红线：重传只是被报告的观测，没有一个假设被制造出来把它直
+    // 接命名为链路丢包。
+    assert!(
+        outcome
+            .hypotheses
+            .iter()
+            .all(|hypothesis| hypothesis.template_rule.is_some()),
+        "no hypothesis is manufactured to name retransmission as packet loss"
+    );
+    assert_every_claim_resolves(&outcome);
+}
+
+/// 会话中途开始的抓包（REQ-006 §12.1-8）：建立阶段不在捕获内，捕获层报
+/// 出这个边界；会话内的性能观测没有模板看守，诊断交出 R-08 强制路径的
+/// INDETERMINATE——原因路径 CaptureStartedAfterFault 与限制
+/// CAPTURE_STARTED_MIDWAY 都说出结论停在观察起点，不沉默、不臆断。
+#[test]
+fn a_capture_started_midway_reports_the_boundary_its_verdict_stops_at() {
+    let mut slow = established();
+    slow.rtt = RttStatistics {
+        samples: 8,
+        min_micros: Some(250_000),
+        max_micros: Some(410_000),
+        mean_micros: Some(300_000),
+        ..RttStatistics::default()
+    };
+    let mut scenario = Scenario::new().with_flow(5_001, slow, Vec::new());
+    // 会话的握手发生在捕获开始之前：质量层如实报告这个边界。
+    scenario.quality.mid_capture_start = Some(true);
+    scenario.quality.syn_packets = 0;
+    scenario.quality.syn_ack_packets = 0;
+    let (detection, exchanges) = detect(&scenario);
+    assert!(
+        detection
+            .findings
+            .iter()
+            .any(|finding| finding.anomaly_type == AnomalyType::CaptureIncomplete),
+        "the capture layer names the boundary it began inside"
+    );
+    assert!(
+        !detection.anomalies.is_empty(),
+        "the session's own observations are on the table"
+    );
+    let outcome = diagnose(&detection, &exchanges, &scenario.quality);
+
+    assert!(
+        outcome
+            .hypotheses
+            .iter()
+            .any(|hypothesis| hypothesis.template_rule == Some("HYP-CAP-001")),
+        "the capture-quality template questions the evidence itself"
+    );
+    assert_eq!(
+        outcome.result.overall_status.as_str(),
+        "INDETERMINATE",
+        "a setup the capture never saw cannot ground a named fault (R-08)"
+    );
+    let conclusion = outcome
+        .findings
+        .first()
+        .expect("the forced path still produces a finding");
+    assert_eq!(
+        conclusion
+            .indeterminate_reason
+            .map(|reason| reason.as_str()),
+        Some("capture_started_after_fault"),
+        "the reason names the boundary the fault may sit behind"
+    );
+    assert!(
+        outcome
+            .limitations
+            .iter()
+            .any(|limitation| limitation.kind.as_str() == "CAPTURE_STARTED_MIDWAY"),
+        "the run states the mid-capture limitation: {:?}",
+        outcome.limitations
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The INDETERMINATE specials
 // ---------------------------------------------------------------------------

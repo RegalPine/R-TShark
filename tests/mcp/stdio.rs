@@ -607,3 +607,714 @@ async fn a_committed_sample_travels_the_whole_chain() {
     assert!(exit.success(), "the chain leaves no process behind: {exit}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// -------------------------------------------------------------------------
+// PCAP-SD-014 §13 (A6 batch 3): the per-tool contract (§13.1/§13.2), the six
+// error semantics (§13.3) and the agent workflows (§13.4), spoken over the
+// same stdio transport as the tests above.
+// -------------------------------------------------------------------------
+
+/// Like [`session`], but with an engine that stays alive after its first
+/// record, so a cancellation can catch it in the act of reading.
+fn session_with(tag: &str, stay: Option<&str>) -> (std::path::PathBuf, Server) {
+    let dir = temp_dir(tag);
+    let captures = dir.join("captures");
+    std::fs::create_dir_all(&captures).expect("create the capture root");
+    samples(&captures);
+    let engine = crate::harness::engine(&dir, "tshark", 3, stay);
+    let server = Server::start(&captures, &engine, tag);
+    (dir, server)
+}
+
+/// §13.2: every tool's name, description, input schema, required arguments,
+/// optional arguments and argument bounds, asserted tool by tool (MCP-001..012)
+/// against the schema the server itself advertises to a client.
+#[tokio::test]
+async fn every_contracted_tool_carries_its_documented_schema() {
+    let (dir, mut server) = session("mcp-per-tool");
+    server.initialize();
+    let listed = server.request("tools/list", serde_json::json!({}));
+    let tools = listed["result"]["tools"]
+        .as_array()
+        .expect("a tool list")
+        .clone();
+    let by_name = |name: &str| -> serde_json::Value {
+        tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("{name} is not advertised: {tools:?}"))
+            .clone()
+    };
+    assert_capture_get_info(&by_name("capture_get_info"));
+    assert_packet_list(&by_name("packet_list"));
+    assert_packet_get_detail(&by_name("packet_get_detail"));
+    assert_packet_search(&by_name("packet_search"));
+    assert_traffic_get_statistics(&by_name("traffic_get_statistics"));
+    assert_flow_analyze(&by_name("flow_analyze"));
+    assert_session_analyze(&by_name("session_analyze"));
+    assert_task_get_status(&by_name("task_get_status"));
+    assert_task_cancel(&by_name("task_cancel"));
+    assert_anomaly_detect(&by_name("anomaly_detect"));
+    assert_troubleshooting_analyze(&by_name("troubleshooting_analyze"));
+    assert_evidence_get(&by_name("evidence_get"));
+    assert_eq!(tools.len(), 12, "and nothing else is advertised: {tools:?}");
+    server.disconnect();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The shared per-tool shape: the description carries the phrase the tool guide
+/// documents the tool by, the schema is an object, `required` names exactly the
+/// arguments a call cannot do without, and the properties state nothing beyond
+/// the contract's required and optional set.
+fn assert_schema(
+    tool: &serde_json::Value,
+    name: &str,
+    phrase: &str,
+    required: &[&str],
+    optional: &[&str],
+) {
+    assert_eq!(tool["name"], name);
+    let description = tool["description"].as_str().unwrap_or_default();
+    assert!(
+        description.contains(phrase),
+        "{name} describes itself by `{phrase}`: {description}"
+    );
+    assert_eq!(
+        tool["inputSchema"]["type"], "object",
+        "{name} states an argument schema"
+    );
+    let schema_required = tool["inputSchema"]["required"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{name} names its required arguments"))
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        schema_required, required,
+        "{name} requires exactly {required:?}"
+    );
+    let properties = tool["inputSchema"]["properties"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{name} enumerates its properties"));
+    for argument in required.iter().chain(optional.iter()) {
+        assert!(
+            properties.contains_key(*argument),
+            "{name} states `{argument}`: {properties:?}"
+        );
+    }
+    assert_eq!(
+        properties.len(),
+        required.len() + optional.len(),
+        "{name} states nothing beyond the contract: {properties:?}"
+    );
+}
+
+/// MCP-001: one subject, nothing else.
+fn assert_capture_get_info(tool: &serde_json::Value) {
+    assert_schema(
+        tool,
+        "capture_get_info",
+        "PCAP/PCAPNG",
+        &["capture_id"],
+        &[],
+    );
+}
+
+/// MCP-002: a page of summaries; the optional knobs a page may carry.
+fn assert_packet_list(tool: &serde_json::Value) {
+    assert_schema(
+        tool,
+        "packet_list",
+        "has_more is measured",
+        &["capture_id"],
+        &[
+            "limit",
+            "offset",
+            "display_filter",
+            "time_range",
+            "endpoint",
+        ],
+    );
+}
+
+/// MCP-003: the subject plus the frame it names, with nothing optional.
+fn assert_packet_get_detail(tool: &serde_json::Value) {
+    assert_schema(
+        tool,
+        "packet_get_detail",
+        "nested layers",
+        &["capture_id", "frame_number"],
+        &[],
+    );
+}
+
+/// MCP-004: the same page shape, driven by a filter the caller wrote.
+fn assert_packet_search(tool: &serde_json::Value) {
+    assert_schema(
+        tool,
+        "packet_search",
+        "display filter",
+        &["capture_id"],
+        &[
+            "limit",
+            "offset",
+            "display_filter",
+            "time_range",
+            "endpoint",
+        ],
+    );
+}
+
+/// MCP-005: the statistics scope and its cut knobs.
+fn assert_traffic_get_statistics(tool: &serde_json::Value) {
+    assert_schema(
+        tool,
+        "traffic_get_statistics",
+        "folds into an 'other' row",
+        &["capture_id"],
+        &[
+            "display_filter",
+            "time_range",
+            "group_by",
+            "top_n",
+            "record_limit",
+            "endpoint",
+        ],
+    );
+}
+
+/// MCP-006: asynchronous by contract; the description says what the caller polls.
+fn assert_flow_analyze(tool: &serde_json::Value) {
+    assert_schema(
+        tool,
+        "flow_analyze",
+        "task identifier immediately",
+        &["capture_id"],
+        &[
+            "display_filter",
+            "grouping",
+            "time_range",
+            "endpoint",
+            "top_n",
+            "record_limit",
+        ],
+    );
+}
+
+/// MCP-007: synchronous by contract (SD-010 §6.4), and the description says why.
+fn assert_session_analyze(tool: &serde_json::Value) {
+    assert_schema(
+        tool,
+        "session_analyze",
+        "synchronously",
+        &["capture_id"],
+        &[
+            "display_filter",
+            "time_range",
+            "endpoint",
+            "top_n",
+            "record_limit",
+        ],
+    );
+}
+
+/// MCP-008: one task id, nothing else.
+fn assert_task_get_status(tool: &serde_json::Value) {
+    assert_schema(tool, "task_get_status", "seven-state", &["task_id"], &[]);
+}
+
+/// MCP-009: one task id; the description names the cleanup it promises.
+fn assert_task_cancel(tool: &serde_json::Value) {
+    assert_schema(tool, "task_cancel", "reap", &["task_id"], &[]);
+}
+
+/// MCP-010: the detection scope, its rule knobs and the pending report it admits to.
+fn assert_anomaly_detect(tool: &serde_json::Value) {
+    assert_schema(
+        tool,
+        "anomaly_detect",
+        "stay null until",
+        &["capture_id"],
+        &[
+            "display_filter",
+            "time_range",
+            "endpoint",
+            "protocols",
+            "anomaly_types",
+            "profile",
+            "top_n",
+            "record_limit",
+        ],
+    );
+}
+
+/// MCP-011: the diagnosis scope; the description names INDETERMINATE by its word.
+fn assert_troubleshooting_analyze(tool: &serde_json::Value) {
+    assert_schema(
+        tool,
+        "troubleshooting_analyze",
+        "INDETERMINATE",
+        &["capture_id"],
+        &["display_filter", "time_range", "endpoint", "record_limit"],
+    );
+}
+
+/// MCP-012: one evidence id and the three read-back switches.
+fn assert_evidence_get(tool: &serde_json::Value) {
+    assert_schema(
+        tool,
+        "evidence_get",
+        "frame locator",
+        &["evidence_id"],
+        &[
+            "include_packet_details",
+            "include_protocol_fields",
+            "include_related_events",
+        ],
+    );
+}
+
+/// A refusal in the same envelope, naming the code and the bound it hit.
+fn assert_refused(answer: &serde_json::Value, code: &str, needle: &str) {
+    assert_eq!(
+        answer["success"],
+        serde_json::Value::Bool(false),
+        "the call is refused: {answer}"
+    );
+    assert_eq!(
+        answer["error"]["code"], code,
+        "with the documented code: {answer}"
+    );
+    let rendered = format!(
+        "{} {:?}",
+        answer["error"]["message"], answer["error"]["details"]
+    );
+    assert!(
+        rendered.contains(needle),
+        "the refusal names `{needle}`: {rendered}"
+    );
+}
+
+/// §13.2 argument bounds: a limit or offset outside the server's bounds is
+/// refused before any engine work, in the envelope, with the violated bound
+/// named in the details.
+#[tokio::test]
+async fn argument_bounds_are_refused_before_any_engine_work() {
+    let (dir, mut server) = session("mcp-bounds");
+    server.initialize();
+    let subject = basic(&dir);
+
+    let zero = server.call_tool(
+        "packet_list",
+        serde_json::json!({"capture_id": subject, "limit": 0}),
+    );
+    assert_refused(&zero, "PCAP-001", "limit");
+
+    let huge = server.call_tool(
+        "packet_list",
+        serde_json::json!({"capture_id": subject, "limit": 1001}),
+    );
+    assert_refused(&huge, "PCAP-001", "max_page_size");
+    assert!(
+        huge["error"]["details"]["max_page_size"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0,
+        "the bound itself is stated: {huge}"
+    );
+
+    let offset = server.call_tool(
+        "packet_list",
+        serde_json::json!({"capture_id": subject, "offset": u64::MAX}),
+    );
+    assert_refused(&offset, "PCAP-001", "max_offset");
+
+    server.disconnect();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// §13.2 result paging: `has_more` is measured by reading one record past the
+/// page, and `continuation` names the offset that continues it, or is absent
+/// when the page was the last one.
+#[tokio::test]
+async fn pagination_and_continuation_are_measured_not_estimated() {
+    let (dir, mut server) = session("mcp-pagination");
+    server.initialize();
+    let subject = basic(&dir);
+
+    let first = server.call_tool(
+        "packet_list",
+        serde_json::json!({"capture_id": subject, "limit": 2}),
+    );
+    let rows = first["data"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a page of records: {first}"));
+    assert_eq!(rows.len(), 2, "the page size is honoured");
+    assert_eq!(first["data"]["pagination"]["returned"], 2);
+    assert_eq!(first["data"]["pagination"]["has_more"], true);
+    assert_eq!(
+        first["data"]["pagination"]["continuation"], 2,
+        "the next offset is named, not guessed: {first}"
+    );
+
+    let second = server.call_tool(
+        "packet_list",
+        serde_json::json!({"capture_id": subject, "limit": 2, "offset": 2}),
+    );
+    let rest = second["data"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the continuation page: {second}"));
+    assert_eq!(rest.len(), 1, "the third record is all that is left");
+    assert_eq!(second["data"]["pagination"]["has_more"], false);
+    assert!(
+        second["data"]["pagination"]["continuation"].is_null(),
+        "no continuation is offered past the end: {second}"
+    );
+
+    server.disconnect();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// §13.3: the error semantics stay distinguishable. A protocol failure answers
+/// as a JSON-RPC error, not the envelope; an argument failure, a business
+/// failure and an unknown task carry their own PCAP code; a stopped task is
+/// answered as a success whose coverage is partial - and the sixth kind,
+/// an INDETERMINATE diagnosis, is proven by the real-engine test below.
+#[tokio::test]
+async fn the_error_semantics_stay_distinguishable_across_their_kinds() {
+    let (dir, mut server) = session_with("mcp-semantics", Some("2"));
+    server.initialize();
+    let subject = basic(&dir);
+
+    // (1) MCP protocol-level error: outside the envelope entirely.
+    let protocol = server.request("no/such/method", serde_json::json!({}));
+    assert!(
+        protocol["error"].is_object(),
+        "an unknown method is a protocol error, not an envelope: {protocol}"
+    );
+
+    // (2) Tool argument validation: refused before any record is read.
+    let argument = server.call_tool(
+        "packet_get_detail",
+        serde_json::json!({"capture_id": subject, "frame_number": 0}),
+    );
+    assert_refused(&argument, "PCAP-001", "frame");
+
+    // (3) Business analysis failure: the committed malformed bytes are a format
+    // problem, not an argument one.
+    let malformed = dir.join("captures").join("malformed.pcap");
+    let business = server.call_tool(
+        "capture_get_info",
+        serde_json::json!({"capture_id": malformed.display().to_string()}),
+    );
+    assert_refused(&business, "PCAP-004", "format");
+
+    // (4) Analysis task not completed: a task that was never issued is reported
+    // as not found, never invented into a state.
+    let missing = server.call_tool(
+        "task_get_status",
+        serde_json::json!({"task_id": "task-never-issued"}),
+    );
+    assert_refused(&missing, "PCAP-007", "task");
+
+    // (5) Analysis result incomplete: a stop is answered, its engine reaped and
+    // the coverage it leaves behind is stated as partial (PCAP-011 semantics).
+    let accepted = server.call_tool("flow_analyze", serde_json::json!({"capture_id": subject}));
+    let task_id = accepted["data"]["task_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("flow_analyze accepted a task: {accepted}"))
+        .to_owned();
+    std::thread::sleep(Duration::from_millis(600));
+    let cancelled = server.call_tool("task_cancel", serde_json::json!({"task_id": task_id}));
+    assert!(
+        cancelled["success"].as_bool().unwrap_or(false),
+        "a stop is an answer, never a failure: {cancelled}"
+    );
+    assert_eq!(cancelled["data"]["status"], "cancelled");
+    assert_eq!(
+        cancelled["metadata"]["completeness"], "partial",
+        "what the stop left behind is stated, not hidden: {cancelled}"
+    );
+
+    // (6) INDETERMINATE is not wrapped as a call failure: proven against a real
+    // engine by `an_indeterminate_diagnosis_answers_successfully_not_as_a_failure`.
+    server.disconnect();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// §13.4 workflow A, the quick check: capture_get_info → traffic_get_statistics
+/// → packet_search, three synchronous tools whose answers a client can chain by
+/// their envelopes alone.
+#[tokio::test]
+async fn workflow_a_quick_check_answers_three_tools_in_sequence() {
+    let (dir, mut server) = session("mcp-workflow-a");
+    server.initialize();
+    let subject = basic(&dir);
+
+    let info = server.call_tool(
+        "capture_get_info",
+        serde_json::json!({"capture_id": subject}),
+    );
+    assert_eq!(
+        info["data"]["packet_count"].as_u64(),
+        Some(3),
+        "the engine counted its own records: {info}"
+    );
+
+    let stats = server.call_tool(
+        "traffic_get_statistics",
+        serde_json::json!({"capture_id": subject}),
+    );
+    assert_eq!(
+        stats["data"]["totals"]["packets"].as_u64(),
+        Some(3),
+        "the statistics agree with the info step: {stats}"
+    );
+
+    let search = server.call_tool(
+        "packet_search",
+        serde_json::json!({"capture_id": subject, "display_filter": "ip", "limit": 3}),
+    );
+    assert_eq!(
+        search["data"]["pagination"]["returned"].as_u64(),
+        Some(3),
+        "the search sees the same records: {search}"
+    );
+
+    // The three steps answer in the same envelope with a fresh correlation id
+    // each, so a client can tell them apart and none needs hidden knowledge.
+    let ids = [
+        info["request_id"].as_str().unwrap_or_default().to_owned(),
+        stats["request_id"].as_str().unwrap_or_default().to_owned(),
+        search["request_id"].as_str().unwrap_or_default().to_owned(),
+    ];
+    assert!(
+        ids.iter().all(|id| !id.is_empty()),
+        "every step carries an id"
+    );
+    assert!(
+        ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2],
+        "each call gets its own correlation id: {ids:?}"
+    );
+    for answer in [&info, &stats, &search] {
+        assert_eq!(
+            answer["metadata"]["schema_version"], "1.0.0",
+            "every step declares the schema it follows"
+        );
+    }
+
+    server.disconnect();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// §13.3's sixth semantics plus §13.4: where a supported TShark is installed,
+/// a truncated capture diagnoses to INDETERMINATE and the tool call still
+/// answers as a success - a limitation the capture caused is never wrapped as
+/// a protocol or tool failure.
+#[tokio::test]
+async fn an_indeterminate_diagnosis_answers_successfully_not_as_a_failure() {
+    let Some(engine) = installed_engine() else {
+        eprintln!(
+            "SKIP: no TShark found (set R_TSHARK_BINARY to run the §13.3 INDETERMINATE \
+             semantics against tcp-truncated.pcap)"
+        );
+        return;
+    };
+    let dir = temp_dir("mcp-indeterminate");
+    let captures = dir.join("captures");
+    std::fs::create_dir_all(&captures).expect("create the capture root");
+    samples(&captures);
+    let mut server = Server::start(&captures, &engine, "mcp-indeterminate");
+    server.initialize();
+    let subject = dir
+        .join("captures")
+        .join("tcp-truncated.pcap")
+        .display()
+        .to_string();
+
+    let accepted = server.call_tool(
+        "troubleshooting_analyze",
+        serde_json::json!({"capture_id": subject}),
+    );
+    assert!(
+        accepted["success"].as_bool().unwrap_or(false),
+        "the diagnosis was accepted: {accepted}"
+    );
+    let task_id = accepted["data"]["task_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("troubleshooting_analyze accepted a task: {accepted}"))
+        .to_owned();
+    let finished = await_task(&mut server, &task_id);
+    assert_eq!(
+        finished["data"]["status"].as_str(),
+        Some("completed"),
+        "the run ended and is reportable: {finished}"
+    );
+
+    let result = server.request(
+        "resources/read",
+        serde_json::json!({"uri": format!("pcap://tasks/{task_id}/result")}),
+    );
+    let text = result["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the diagnosis result is readable: {result}"));
+    let report = serde_json::from_str::<serde_json::Value>(text)
+        .unwrap_or_else(|failure| panic!("the diagnosis result is JSON ({failure}): {text}"));
+    assert_eq!(
+        report["success"],
+        serde_json::Value::Bool(true),
+        "INDETERMINATE rides inside a successful envelope, never as a call failure: {report}"
+    );
+    assert_eq!(
+        report["data"]["overall_status"].as_str(),
+        Some("INDETERMINATE"),
+        "and the status is stated in the SD vocabulary: {report}"
+    );
+    assert_eq!(
+        report["metadata"]["completeness"].as_str(),
+        Some("partial"),
+        "the truncated reading is what bounds the answer: {report}"
+    );
+
+    server.disconnect();
+    let exit = server.wait_to_exit();
+    assert!(exit.success(), "the run leaves no process behind: {exit}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// §13.4 workflow B, the TCP connection failure: the six-step chain from
+/// capture_get_info through the asynchronous analyses to a cited, re-readable
+/// piece of evidence, against a real engine where one is installed.
+#[tokio::test]
+async fn workflow_b_tcp_failure_travels_the_full_diagnosis_chain() {
+    let Some(engine) = installed_engine() else {
+        eprintln!(
+            "SKIP: no TShark found (set R_TSHARK_BINARY to run the §13.4 workflow B \
+             over tcp-failed-handshake.pcap)"
+        );
+        return;
+    };
+    let dir = temp_dir("mcp-workflow-b");
+    let captures = dir.join("captures");
+    std::fs::create_dir_all(&captures).expect("create the capture root");
+    samples(&captures);
+    let mut server = Server::start(&captures, &engine, "mcp-workflow-b");
+    server.initialize();
+    let subject = dir
+        .join("captures")
+        .join("tcp-failed-handshake.pcap")
+        .display()
+        .to_string();
+
+    // Step 1: what the capture is.
+    let info = server.call_tool(
+        "capture_get_info",
+        serde_json::json!({"capture_id": subject}),
+    );
+    assert!(
+        info["success"].as_bool().unwrap_or(false),
+        "the chain starts from a measured capture: {info}"
+    );
+
+    // Step 2: flow analysis, polled to its end.
+    let flows = server.call_tool("flow_analyze", serde_json::json!({"capture_id": subject}));
+    let flow_task = flows["data"]["task_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("flow_analyze accepted: {flows}"))
+        .to_owned();
+    await_task(&mut server, &flow_task);
+
+    // Step 3: the session view answers synchronously.
+    let sessions = server.call_tool(
+        "session_analyze",
+        serde_json::json!({"capture_id": subject}),
+    );
+    assert!(
+        sessions["success"].as_bool().unwrap_or(false),
+        "the sessions answer without a task: {sessions}"
+    );
+
+    // Step 4: the detection run.
+    let detection = server.call_tool("anomaly_detect", serde_json::json!({"capture_id": subject}));
+    let anomaly_task = detection["data"]["task_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("anomaly_detect accepted: {detection}"))
+        .to_owned();
+    await_task(&mut server, &anomaly_task);
+
+    // Step 5: the diagnosis over the finished detection.
+    let diagnosis = server.call_tool(
+        "troubleshooting_analyze",
+        serde_json::json!({"capture_id": subject}),
+    );
+    let diagnosis_task = diagnosis["data"]["task_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("troubleshooting_analyze accepted: {diagnosis}"))
+        .to_owned();
+    let finished = await_task(&mut server, &diagnosis_task);
+    assert_eq!(
+        finished["data"]["status"].as_str(),
+        Some("completed"),
+        "the diagnosis judged: {finished}"
+    );
+
+    // The chain's product: a localized conclusion whose hypotheses, findings
+    // and timeline are readable, with evidence a client can ask for by id.
+    let result = server.request(
+        "resources/read",
+        serde_json::json!({"uri": format!("pcap://tasks/{diagnosis_task}/result")}),
+    );
+    let text = result["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the diagnosis result is readable: {result}"));
+    let report = serde_json::from_str::<serde_json::Value>(text)
+        .unwrap_or_else(|failure| panic!("the diagnosis result is JSON ({failure}): {text}"));
+    assert_eq!(
+        report["data"]["overall_status"].as_str(),
+        Some("FAULT_IDENTIFIED"),
+        "a failed handshake is localized, not left indeterminate: {report}"
+    );
+    let hypotheses = report["data"]["hypotheses"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the hypotheses are stated: {report}"));
+    assert!(
+        !hypotheses.is_empty(),
+        "the diagnosis generated candidates: {report}"
+    );
+    let findings = report["data"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the findings are stated: {report}"));
+    assert!(
+        !findings.is_empty(),
+        "one conclusion was localized: {report}"
+    );
+    assert_eq!(
+        findings[0]["fault_domain"].as_str(),
+        Some("NETWORK_PATH"),
+        "an unanswered handshake names the path it died on: {report}"
+    );
+
+    // Step 6: the evidence the conclusion cites, read back by its id.
+    let evidence_refs = report["data"]["evidence_refs"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the citations are stated: {report}"));
+    let cited = evidence_refs
+        .first()
+        .and_then(|row| row["evidence_id"].as_str())
+        .unwrap_or_else(|| panic!("a citation carries its id: {report}"))
+        .to_owned();
+    let evidence = server.call_tool("evidence_get", serde_json::json!({"evidence_id": cited}));
+    assert!(
+        evidence["success"].as_bool().unwrap_or(false),
+        "the cited evidence reads back: {evidence}"
+    );
+    assert_eq!(
+        evidence["data"]["evidence_id"], cited,
+        "and it is the same evidence the diagnosis cited"
+    );
+
+    server.disconnect();
+    let exit = server.wait_to_exit();
+    assert!(exit.success(), "the chain leaves no process behind: {exit}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1,0 +1,28 @@
+{
+  "sample_id": "PCAP-TEST-058",
+  "file_name": "large-capture.pcapng",
+  "category": "large",
+  "format": "PCAPNG",
+  "description": "One HTTP conversation of 105 frames written as pcapng, the small on-disk form of the large-capture shape",
+  "source": "synthesized by tests/fixtures/synth.rs::large_pcapng, no network involved",
+  "license": "project-test-fixture",
+  "generated_by": "tests/fixtures/synth.rs (rustc 1.99.1, 2026-11-21)",
+  "protocols": [
+    "Ethernet",
+    "IPv4",
+    "TCP",
+    "HTTP"
+  ],
+  "expected_packets": 105,
+  "expected_flows": 1,
+  "expected_sessions": 1,
+  "expected_anomalies": [],
+  "expected_diagnostic_status": "PARTIAL_ANALYSIS",
+  "sha256": "a4815f72073386bd2107cdfb1609402b8e7704f871cd0b27f6fb1838de4cff74",
+  "tolerances": {
+    "packets": 0,
+    "flows": 0,
+    "sessions": 0
+  },
+  "notes": "The SD-014 §4.3 sample 021 shape, kept small on disk per DR-025: bench-scale datasets are generated at run time, never committed. The file is the pcapng twin of the classic container large_pcapng mirrors frame for frame, so the tests can prove the packets survive the container change. Cross-reference: sample.yaml document large-capture-001."
+}

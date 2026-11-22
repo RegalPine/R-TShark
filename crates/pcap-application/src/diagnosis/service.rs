@@ -638,6 +638,10 @@ fn indeterminate_fallback(
         Some(quality) if quality.directionality == ObservationDirectionality::Unidirectional => {
             IndeterminateReason::UnidirectionalCapture
         }
+        // 与 indeterminate_reason 的边界优先级保持一致（§12.1-8）。
+        Some(quality) if quality.mid_capture_start == Some(true) => {
+            IndeterminateReason::CaptureStartedAfterFault
+        }
         _ => IndeterminateReason::HypothesesIndistinguishable,
     };
     Ok(vec![FaultFinding::try_form(
@@ -696,8 +700,9 @@ fn conclusion_of(hypothesis: &FaultHypothesis, verdict: &EvidenceVerdict) -> Str
 
 /// The reason an undecidable attempt states (§10.3): every reason names an
 /// evidence boundary. The MVP reads the boundary off the capture facts —
-/// truncated packets first, a one-way capture second, competing evidence
-/// third, and a too-short window when nothing else explains it.
+/// truncated packets first, a one-way capture second, a capture that began
+/// inside running conversations third, competing evidence fourth, and a
+/// too-short window when nothing else explains it.
 fn indeterminate_reason(
     verdict: &EvidenceVerdict,
     capture_quality: Option<&pcap_domain::CaptureQualityAssessment>,
@@ -708,6 +713,12 @@ fn indeterminate_reason(
         }
         if quality.directionality == ObservationDirectionality::Unidirectional {
             return IndeterminateReason::UnidirectionalCapture;
+        }
+        // REQ-006 §12.1-8: a capture that starts mid-session never saw the
+        // setup the conclusion would have to rest on, so the boundary the
+        // fault may sit behind is stated, not hidden.
+        if quality.mid_capture_start == Some(true) {
+            return IndeterminateReason::CaptureStartedAfterFault;
         }
     }
     if verdict.status == ValidationStatus::Inconclusive {
@@ -738,10 +749,11 @@ const fn phenomenon_of(trigger: TemplateTrigger) -> Option<PhenomenonTrigger> {
 }
 
 /// The structured limitations a diagnosis states about itself (§9.3): a
-/// truncated capture limits what any conclusion can rest on, and a one-way
-/// capture limits every response-side claim. Both are stated, never silent.
-/// The evidence layer's free-text limitations travel in the summary; they
-/// have no kind to carry.
+/// truncated capture limits what any conclusion can rest on, a one-way
+/// capture limits every response-side claim, and a capture that began inside
+/// running conversations leaves their setup unknowable. All are stated,
+/// never silent. The evidence layer's free-text limitations travel in the
+/// summary; they have no kind to carry.
 fn structured_limitations(
     capture_quality: Option<&pcap_domain::CaptureQualityAssessment>,
 ) -> Result<Vec<DiagnosticLimitation>, DomainError> {
@@ -760,6 +772,12 @@ fn structured_limitations(
             limitations.push(DiagnosticLimitation::new(
                 DiagnosticLimitationKind::UnidirectionalOnly,
                 "捕获只保留单向流量，响应侧的判断以观察边界为准",
+            )?);
+        }
+        if quality.mid_capture_start == Some(true) {
+            limitations.push(DiagnosticLimitation::new(
+                DiagnosticLimitationKind::CaptureStartedMidway,
+                "抓包从会话中途开始，其建立阶段不在捕获内，涉及会话建立的判断以观察起点为准",
             )?);
         }
     }
@@ -1170,6 +1188,44 @@ mod tests {
         assert_eq!(
             outcome.findings[0].indeterminate_reason,
             Some(IndeterminateReason::TruncatedPackets)
+        );
+    }
+
+    #[test]
+    fn a_capture_started_midway_names_the_boundary_its_verdict_stops_at() {
+        // REQ-006 §12.1-8：会话中途开始的捕获看不到建立阶段——结论停在
+        // 观察起点，理由与限制都说出这一边界（R-08，不沉默）。
+        let quality = pcap_domain::CaptureQualityAssessment {
+            packet_count: 10,
+            truncated_packets: 0,
+            partial_packets: 0,
+            failed_packets: 0,
+            tcp_packets: 10,
+            syn_packets: 0,
+            syn_ack_packets: 0,
+            directionality: ObservationDirectionality::Bidirectional,
+            mid_capture_start: Some(true),
+            interface_drops: None,
+            content_hash: None,
+        };
+        let run = service(
+            vec![anomaly(1, AnomalyType::TcpRetransmission, &[])],
+            Some(quality),
+            spec_limits(),
+        );
+        let outcome = run.run(request()).expect("diagnosis completes");
+        let kinds: Vec<_> = outcome
+            .limitations
+            .iter()
+            .map(|limitation| limitation.kind)
+            .collect();
+        assert!(
+            kinds.contains(&DiagnosticLimitationKind::CaptureStartedMidway),
+            "the boundary the capture began inside is a stated limitation: {kinds:?}"
+        );
+        assert_eq!(
+            outcome.findings[0].indeterminate_reason,
+            Some(IndeterminateReason::CaptureStartedAfterFault)
         );
     }
 }

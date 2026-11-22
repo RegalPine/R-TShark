@@ -5,7 +5,16 @@ cd "$(dirname "$0")/.."
 cargo fmt --all -- --check
 cargo check --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+# The test run is kept in a log the acceptance gate reads: the 14+31 rows of
+# A6.6 judge from the same run, so the workspace executes once.
+test_log="$(mktemp)"
+trap 'rm -f "$test_log"' EXIT
+if cargo test --workspace >"$test_log" 2>&1; then
+  echo "tests: workspace green"
+else
+  tail -40 "$test_log"
+  exit 1
+fi
 # Architecture dependency assertions (TECH-001 §6): adapters must not depend on
 # each other, the domain crate must stay free of infrastructure dependencies,
 # and no inner layer may reach outward to an outer one. Each line is one
@@ -42,4 +51,7 @@ done
 # Documentation traceability: every detection rule the specification names has
 # to be mapped to a phase in the implementation plan (PCAP-PLAN-001 §5.2).
 sh scripts/traceability.sh
+# The MVP acceptance gate: fourteen admissions and the 31 ITE-AC rows, judged
+# from the same test run (PCAP-SD-014 §18/§19, A6.6).
+sh scripts/acceptance.sh "$test_log"
 echo "quality gate passed"

@@ -1600,6 +1600,1134 @@ pub fn http_slow_over_budget() -> Vec<u8> {
     bytes
 }
 
+// ─── A6 acceptance fixtures (PCAP-TEST-056..058, SD-014 §4.3 leftovers) ──────
+
+/// pcapng section header block: little-endian, section length left unknown.
+pub fn pcapng_section_header() -> Vec<u8> {
+    let mut block = Vec::with_capacity(28);
+    block.extend_from_slice(&0x0a0d_0d0au32.to_le_bytes());
+    block.extend_from_slice(&28u32.to_le_bytes());
+    block.extend_from_slice(&0x1a2b_3c4du32.to_le_bytes()); // byte-order magic
+    block.extend_from_slice(&1u16.to_le_bytes()); // major
+    block.extend_from_slice(&0u16.to_le_bytes()); // minor
+    block.extend_from_slice(&(-1i64).to_le_bytes()); // the section has no stated end
+    block.extend_from_slice(&28u32.to_le_bytes());
+    block
+}
+
+/// pcapng interface description block: Ethernet, timestamps resolved to 10^-6 s.
+fn pcapng_interface_description() -> Vec<u8> {
+    let mut block = Vec::with_capacity(32);
+    block.extend_from_slice(&1u32.to_le_bytes()); // block type: IDB
+    block.extend_from_slice(&32u32.to_le_bytes());
+    block.extend_from_slice(&1u16.to_le_bytes()); // link type: Ethernet
+    block.extend_from_slice(&0u16.to_le_bytes()); // reserved
+    block.extend_from_slice(&262_144u32.to_le_bytes()); // snap length
+                                                        // if_tsresol (code 9) set to 10^-6 s, so packet blocks carry microseconds
+                                                        // just like the classic format does.
+    block.extend_from_slice(&9u16.to_le_bytes());
+    block.extend_from_slice(&1u16.to_le_bytes());
+    block.push(0x86); // highest bit set: the rest is a power of ten
+    block.extend_from_slice(&[0, 0, 0]); // pad the one-byte value to four
+    block.extend_from_slice(&0u16.to_le_bytes()); // opt_endofopt
+    block.extend_from_slice(&0u16.to_le_bytes());
+    block.extend_from_slice(&32u32.to_le_bytes());
+    block
+}
+
+/// pcapng enhanced packet block carrying `frame` at the given wall-clock time.
+pub fn pcapng_packet(seconds: u32, micros: u32, frame: &[u8]) -> Vec<u8> {
+    let stamp = u64::from(seconds) * 1_000_000 + u64::from(micros);
+    let body = frame.len();
+    let padded = (body + 3) & !3;
+    let total = 32 + padded;
+    let mut block = Vec::with_capacity(total);
+    block.extend_from_slice(&6u32.to_le_bytes()); // block type: EPB
+    block.extend_from_slice(&(total as u32).to_le_bytes());
+    block.extend_from_slice(&0u32.to_le_bytes()); // interface id
+    block.extend_from_slice(&((stamp >> 32) as u32).to_le_bytes());
+    block.extend_from_slice(&(stamp as u32).to_le_bytes());
+    block.extend_from_slice(&(body as u32).to_le_bytes());
+    block.extend_from_slice(&(body as u32).to_le_bytes());
+    block.extend_from_slice(frame);
+    // Pad to the four-byte boundary, then the trailing length closes the block
+    // at exactly the total the header declared.
+    block.resize(total - 4, 0);
+    block.extend_from_slice(&(total as u32).to_le_bytes());
+    block
+}
+
+/// The second/microsecond pair a classic record header starts with.
+pub fn record_stamp(bytes: &[u8], offset: usize) -> Option<(u32, u32)> {
+    let seconds = u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?);
+    let micros = u32::from_le_bytes(bytes.get(offset + 4..offset + 8)?.try_into().ok()?);
+    Some((seconds, micros))
+}
+
+/// mixed-protocol: one TCP/HTTP conversation and one UDP/DNS conversation in
+/// the same file — the shape PCAP-TEST-056 exists to prove (SD-014 017).
+pub fn mixed_protocol() -> Vec<u8> {
+    let request = http_request("/mixed");
+    let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let answered = 1_001 + u32::try_from(request.len()).expect("a short request");
+    let served = 5_001 + u32::try_from(response.len()).expect("a short response");
+    let mut bytes = global_header();
+    // The HTTP conversation opens, answers and closes.
+    bytes.extend(http_client(BASE_SECONDS, 0, 1_000, 0, SYN, &[]));
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        10_000,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(http_client(BASE_SECONDS, 20_000, 1_001, 5_001, ACK, &[]));
+    bytes.extend(http_client(
+        BASE_SECONDS,
+        30_000,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &request,
+    ));
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        40_000,
+        5_001,
+        answered,
+        PUSH_ACK,
+        response,
+    ));
+    bytes.extend(http_client(
+        BASE_SECONDS,
+        50_000,
+        answered,
+        served,
+        FIN_ACK,
+        &[],
+    ));
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        60_000,
+        served,
+        answered + 1,
+        FIN_ACK,
+        &[],
+    ));
+    // The DNS conversation runs on UDP while the TCP one winds down.
+    bytes.extend(udp_packet(
+        BASE_SECONDS + 1,
+        0,
+        CLIENT,
+        SERVER,
+        DNS_CLIENT_PORT,
+        DNS_SERVER_PORT,
+        &dns_query(0x3101),
+    ));
+    bytes.extend(udp_packet(
+        BASE_SECONDS + 1,
+        5_000,
+        SERVER,
+        CLIENT,
+        DNS_SERVER_PORT,
+        DNS_CLIENT_PORT,
+        &dns_response(0x3101, 0),
+    ));
+    bytes
+}
+
+/// high-flow-count: eight short TCP conversations, one server address each —
+/// the shape PCAP-TEST-057 exists to prove (SD-014 022).
+pub fn high_flow_count() -> Vec<u8> {
+    let request = vec![b'G'; 20];
+    let response = vec![b'R'; 10];
+    let mut bytes = global_header();
+    for index in 0..8u32 {
+        // One server address per conversation, so eight unique five-tuples
+        // without inventing an address pool the engine would have to reason about.
+        let server_ip = [10, 0, 0, index as u8 + 2];
+        let at = BASE_SECONDS + index;
+        let client_first = 1_000 + index * 100;
+        let server_first = 5_000 + index * 100;
+        // The FIN starts where the data stopped: the request occupies the
+        // sequence one past the SYN through its payload length.
+        let client_last = client_first + 1 + request.len() as u32;
+        let server_last = server_first + 1 + response.len() as u32;
+        bytes.extend(tcp_packet(
+            at,
+            0,
+            CLIENT,
+            server_ip,
+            CLIENT_PORT,
+            SERVER_PORT,
+            client_first,
+            0,
+            SYN,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            10_000,
+            server_ip,
+            CLIENT,
+            SERVER_PORT,
+            CLIENT_PORT,
+            server_first,
+            client_first + 1,
+            SYN_ACK,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            20_000,
+            CLIENT,
+            server_ip,
+            CLIENT_PORT,
+            SERVER_PORT,
+            client_first + 1,
+            server_first + 1,
+            ACK,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            30_000,
+            CLIENT,
+            server_ip,
+            CLIENT_PORT,
+            SERVER_PORT,
+            client_first + 1,
+            server_first + 1,
+            PUSH_ACK,
+            &request,
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            40_000,
+            server_ip,
+            CLIENT,
+            SERVER_PORT,
+            CLIENT_PORT,
+            server_first + 1,
+            client_last,
+            PUSH_ACK,
+            &response,
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            50_000,
+            CLIENT,
+            server_ip,
+            CLIENT_PORT,
+            SERVER_PORT,
+            client_last,
+            server_last,
+            FIN_ACK,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            60_000,
+            server_ip,
+            CLIENT,
+            SERVER_PORT,
+            CLIENT_PORT,
+            server_last,
+            client_last + 1,
+            FIN_ACK,
+            &[],
+        ));
+    }
+    bytes
+}
+
+/// The classic-pcap twin of `large_pcapng`, kept so the two containers can be
+/// compared frame for frame: the change under test is the format, not the traffic.
+fn large_classic() -> Vec<u8> {
+    let request = http_request("/bulk");
+    let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let answered = 1_001 + u32::try_from(request.len()).expect("a short request");
+    let served = 5_001 + u32::try_from(response.len()).expect("a short response");
+    let mut bytes = global_header();
+    bytes.extend(http_client(BASE_SECONDS, 0, 1_000, 0, SYN, &[]));
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        10_000,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(http_client(BASE_SECONDS, 20_000, 1_001, 5_001, ACK, &[]));
+    for round in 0..50u32 {
+        let at = BASE_SECONDS + round * 2;
+        // Each round advances both sequence spaces by what it sent, so the
+        // conversation is a long steady transfer rather than one repeated segment.
+        let client_seq = 1_001 + round * request.len() as u32;
+        let server_seq = 5_001 + round * response.len() as u32;
+        bytes.extend(http_client(
+            at,
+            0,
+            client_seq,
+            5_001 + (round + 1) * response.len() as u32,
+            PUSH_ACK,
+            &request,
+        ));
+        bytes.extend(http_server(
+            at,
+            100_000,
+            server_seq,
+            client_seq + request.len() as u32,
+            PUSH_ACK,
+            response,
+        ));
+    }
+    bytes.extend(http_client(
+        BASE_SECONDS + 100,
+        0,
+        answered,
+        served,
+        FIN_ACK,
+        &[],
+    ));
+    bytes.extend(http_server(
+        BASE_SECONDS + 100,
+        10_000,
+        served,
+        answered + 1,
+        FIN_ACK,
+        &[],
+    ));
+    bytes
+}
+
+/// large-capture: the same 105 records the classic twin holds, written as
+/// pcapng — the shape PCAP-TEST-058 exists to prove (SD-014 021, in the
+/// small-on-disk form DR-025 chose; bench-scale datasets are generated at run
+/// time, never committed).
+pub fn large_pcapng() -> Vec<u8> {
+    let classic = large_classic();
+    let mut bytes = pcapng_section_header();
+    bytes.extend(pcapng_interface_description());
+    let mut offset = 24;
+    while offset < classic.len() {
+        let (seconds, micros) = record_stamp(&classic, offset).expect("a classic record header");
+        let stored = stored_length(&classic, offset).expect("a stored length");
+        bytes.extend(pcapng_packet(
+            seconds,
+            micros,
+            &classic[offset + 16..offset + 16 + stored],
+        ));
+        offset += 16 + stored;
+    }
+    bytes
+}
+
+// ─── A6 diagnostic scenario generators (REQ-006 §12.1 combos) ────────────────
+//
+// These three stay unmanifested on purpose: the diagnostic scenario tests
+// drive them as synthesised bytes, the way the A3/A4 scenario targets do, and
+// the committed manifest list only carries the SD-014 §4.3 samples.
+
+/// REQ-006 §12.1-4: two DNS queries, no answers, the client side alone.
+pub fn dns_one_way() -> Vec<u8> {
+    let query = dns_query(0x4001);
+    let mut bytes = global_header();
+    bytes.extend(udp_packet(
+        BASE_SECONDS,
+        0,
+        CLIENT,
+        SERVER,
+        DNS_CLIENT_PORT,
+        DNS_SERVER_PORT,
+        &query,
+    ));
+    // The retry repeats the identical message after three seconds and still
+    // nothing answers, which is the shape the one-sided capture shows.
+    bytes.extend(udp_packet(
+        BASE_SECONDS + 3,
+        0,
+        CLIENT,
+        SERVER,
+        DNS_CLIENT_PORT,
+        DNS_SERVER_PORT,
+        &query,
+    ));
+    bytes
+}
+
+/// REQ-006 §12.1-8: a capture that opens inside an already running session,
+/// so the first frame is data with both sequence spaces already in flight.
+pub fn mid_session_start() -> Vec<u8> {
+    let request = vec![b'G'; 40];
+    let response = vec![b'R'; 20];
+    let mut bytes = global_header();
+    // No handshake: the sequence numbers start wherever the session had got to.
+    bytes.extend(packet(
+        BASE_SECONDS,
+        0,
+        true,
+        5_000,
+        7_000,
+        PUSH_ACK,
+        &request,
+    ));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        10_000,
+        false,
+        7_000,
+        5_040,
+        PUSH_ACK,
+        &response,
+    ));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        20_000,
+        true,
+        5_040,
+        7_020,
+        FIN_ACK,
+        &[],
+    ));
+    bytes
+}
+
+/// REQ-006 §12.1-6: a handshake that completes, then retransmissions riding a
+/// path whose answers take hundreds of milliseconds.
+pub fn retrans_with_high_rtt() -> Vec<u8> {
+    let request = vec![b'G'; 40];
+    let response = vec![b'R'; 20];
+    let mut bytes = global_header();
+    // The handshake itself is slow: 300 ms before the SYN/ACK comes back.
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        300_000,
+        false,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(packet(BASE_SECONDS, 310_000, true, 1_001, 5_001, ACK, &[]));
+    // The request goes out and then repeats; the answer takes 400 ms and
+    // repeats the same way, so both directions retransmit over a slow path.
+    bytes.extend(packet(
+        BASE_SECONDS,
+        320_000,
+        true,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &request,
+    ));
+    bytes.extend(packet(
+        BASE_SECONDS + 1,
+        720_000,
+        true,
+        1_001,
+        5_001,
+        PUSH_ACK,
+        &request,
+    ));
+    bytes.extend(packet(
+        BASE_SECONDS + 2,
+        120_000,
+        false,
+        5_001,
+        1_041,
+        PUSH_ACK,
+        &response,
+    ));
+    bytes.extend(packet(
+        BASE_SECONDS + 3,
+        520_000,
+        false,
+        5_001,
+        1_041,
+        PUSH_ACK,
+        &response,
+    ));
+    bytes.extend(packet(
+        BASE_SECONDS + 4,
+        120_000,
+        true,
+        1_041,
+        5_021,
+        ACK,
+        &[],
+    ));
+    bytes.extend(packet(
+        BASE_SECONDS + 4,
+        130_000,
+        true,
+        1_041,
+        5_021,
+        FIN_ACK,
+        &[],
+    ));
+    bytes
+}
+
+// ─── PCAP-BENCH datasets (A6.5, PCAP-SD-012 §15.1) ─────────────────────────────
+//
+// The ten datasets the benchmarks measure, parameterised by size and generated
+// on demand (DR-025: staged at bench time, never committed — a benchmark
+// corpus is not a fixture set). Every conversation lands on its own
+// five-tuple, so N conversations are N distinct flows.
+
+/// The varying half of a bench conversation's five-tuple: the server address
+/// walks the documentation space and the client port walks the ephemeral
+/// range in even steps, so distinct indices never share a flow.
+fn bench_server_and_port(index: u32) -> ([u8; 4], u16) {
+    (
+        [10, 0, 0, (2 + index % 250) as u8],
+        1_000 + (index % 30_000) as u16 * 2,
+    )
+}
+
+/// PCAP-BENCH-001: small TCP traffic — complete conversations, one flow each.
+pub fn bench_small_tcp(conversations: u32) -> Vec<u8> {
+    let request = vec![b'G'; 40];
+    let response = vec![b'R'; 20];
+    let mut bytes = global_header();
+    for index in 0..conversations {
+        let (server_ip, client_port) = bench_server_and_port(index);
+        let at = BASE_SECONDS + index;
+        let client_last = 1_001 + request.len() as u32;
+        let server_last = 5_001 + response.len() as u32;
+        bytes.extend(tcp_packet(
+            at,
+            0,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_000,
+            0,
+            SYN,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            10_000,
+            server_ip,
+            CLIENT,
+            SERVER_PORT,
+            client_port,
+            5_000,
+            1_001,
+            SYN_ACK,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            20_000,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_001,
+            5_001,
+            ACK,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            30_000,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_001,
+            5_001,
+            PUSH_ACK,
+            &request,
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            40_000,
+            server_ip,
+            CLIENT,
+            SERVER_PORT,
+            client_port,
+            5_001,
+            client_last,
+            PUSH_ACK,
+            &response,
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            50_000,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            client_last,
+            server_last,
+            FIN_ACK,
+            &[],
+        ));
+    }
+    bytes
+}
+
+/// PCAP-BENCH-002: many short TCP connections — open, one small push, close.
+pub fn bench_short_connections(connections: u32) -> Vec<u8> {
+    let mut bytes = global_header();
+    for index in 0..connections {
+        let (server_ip, client_port) = bench_server_and_port(index);
+        let at = BASE_SECONDS + index / 10;
+        let micros = (index % 10) * 100_000;
+        bytes.extend(tcp_packet(
+            at,
+            micros,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_000,
+            0,
+            SYN,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            micros + 5_000,
+            server_ip,
+            CLIENT,
+            SERVER_PORT,
+            client_port,
+            5_000,
+            1_001,
+            SYN_ACK,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            micros + 10_000,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_001,
+            5_001,
+            ACK,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            micros + 15_000,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_001,
+            5_001,
+            PUSH_ACK,
+            b"hi",
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            micros + 20_000,
+            server_ip,
+            CLIENT,
+            SERVER_PORT,
+            client_port,
+            5_001,
+            1_003,
+            ACK,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            micros + 25_000,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_003,
+            5_001,
+            FIN_ACK,
+            &[],
+        ));
+    }
+    bytes
+}
+
+/// PCAP-BENCH-003: one long-lived connection carrying sustained two-way traffic.
+pub fn bench_long_lived_flow(rounds: u32) -> Vec<u8> {
+    let payload = vec![b'x'; 100];
+    let mut bytes = global_header();
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        10_000,
+        false,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(packet(BASE_SECONDS, 20_000, true, 1_001, 5_001, ACK, &[]));
+    let mut client_seq = 1_001u32;
+    let mut server_seq = 5_001u32;
+    for round in 0..rounds {
+        let at = BASE_SECONDS + 1 + round / 1_000;
+        let micros = (round % 1_000) * 1_000;
+        bytes.extend(packet(
+            at, micros, true, client_seq, server_seq, PUSH_ACK, &payload,
+        ));
+        client_seq += payload.len() as u32;
+        bytes.extend(packet(
+            at,
+            micros + 500,
+            false,
+            server_seq,
+            client_seq,
+            PUSH_ACK,
+            &payload,
+        ));
+        server_seq += payload.len() as u32;
+    }
+    bytes
+}
+
+/// PCAP-BENCH-004: DNS at high request concurrency — one transaction per
+/// ephemeral port, answered in order.
+pub fn bench_dns_flood(queries: u32) -> Vec<u8> {
+    let mut bytes = global_header();
+    for index in 0..queries {
+        let id = (index % 65_535) as u16 + 1;
+        let client_port = 40_000 + (index % 20_000) as u16;
+        let at = BASE_SECONDS + index / 1_000;
+        let micros = (index % 1_000) * 1_000;
+        bytes.extend(udp_packet(
+            at,
+            micros,
+            CLIENT,
+            SERVER,
+            client_port,
+            DNS_SERVER_PORT,
+            &dns_query(id),
+        ));
+        bytes.extend(udp_packet(
+            at,
+            micros + 500,
+            SERVER,
+            CLIENT,
+            DNS_SERVER_PORT,
+            client_port,
+            &dns_response(id, 0),
+        ));
+    }
+    bytes
+}
+
+/// PCAP-BENCH-005: dense TLS handshakes — one short handshake per flow.
+pub fn bench_tls_handshakes(handshakes: u32) -> Vec<u8> {
+    let client_hello = tls_record(22, 0x0301, &tls_client_hello_body(0x0303));
+    let server_hello = tls_record(22, 0x0303, &tls_server_hello_body(0x0303));
+    let mut bytes = global_header();
+    for index in 0..handshakes {
+        let (server_ip, client_port) = bench_server_and_port(index);
+        let at = BASE_SECONDS + index / 5;
+        let micros = (index % 5) * 200_000;
+        bytes.extend(tcp_packet(
+            at,
+            micros,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_000,
+            0,
+            SYN,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            micros + 10_000,
+            server_ip,
+            CLIENT,
+            SERVER_PORT,
+            client_port,
+            5_000,
+            1_001,
+            SYN_ACK,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            micros + 20_000,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_001,
+            5_001,
+            ACK,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            micros + 30_000,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_001,
+            5_001,
+            PUSH_ACK,
+            &client_hello,
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            micros + 80_000,
+            server_ip,
+            CLIENT,
+            SERVER_PORT,
+            client_port,
+            5_001,
+            1_001 + client_hello.len() as u32,
+            PUSH_ACK,
+            &server_hello,
+        ));
+    }
+    bytes
+}
+
+/// PCAP-BENCH-006: dense HTTP exchanges over one keep-alive connection.
+pub fn bench_http_dense(exchanges: u32) -> Vec<u8> {
+    let request = http_request("/api/data");
+    let response = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone";
+    let mut bytes = global_header();
+    bytes.extend(http_client(BASE_SECONDS, 0, 1_000, 0, SYN, &[]));
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        10_000,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(http_client(BASE_SECONDS, 20_000, 1_001, 5_001, ACK, &[]));
+    let mut client_seq = 1_001u32;
+    let mut server_seq = 5_001u32;
+    for round in 0..exchanges {
+        let at = BASE_SECONDS + 1 + round / 1_000;
+        let micros = (round % 1_000) * 1_000;
+        bytes.extend(http_client(
+            at, micros, client_seq, server_seq, PUSH_ACK, &request,
+        ));
+        client_seq += request.len() as u32;
+        bytes.extend(http_server(
+            at,
+            micros + 10_000,
+            server_seq,
+            client_seq,
+            PUSH_ACK,
+            response,
+        ));
+        server_seq += response.len() as u32;
+    }
+    bytes
+}
+
+/// PCAP-BENCH-007: TCP retransmissions and zero-window stretches on one
+/// connection — the anomaly window the detection rates are read against.
+pub fn bench_retransmission_window(rounds: u32) -> Vec<u8> {
+    let payload = vec![b'p'; 40];
+    let mut bytes = global_header();
+    bytes.extend(packet(BASE_SECONDS, 0, true, 1_000, 0, SYN, &[]));
+    bytes.extend(packet(
+        BASE_SECONDS,
+        10_000,
+        false,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(packet(BASE_SECONDS, 20_000, true, 1_001, 5_001, ACK, &[]));
+    let mut client_seq = 1_001u32;
+    let server_seq = 5_001u32;
+    for round in 0..rounds {
+        let at = BASE_SECONDS + 1 + round;
+        // The segment and the retransmission that follows it.
+        bytes.extend(packet(
+            at, 0, true, client_seq, server_seq, PUSH_ACK, &payload,
+        ));
+        bytes.extend(packet(
+            at, 10_000, true, client_seq, server_seq, PUSH_ACK, &payload,
+        ));
+        // The peer acknowledges and shuts its receive window for a while.
+        bytes.extend(packet_w(
+            at,
+            20_000,
+            false,
+            server_seq,
+            client_seq + payload.len() as u32,
+            ACK,
+            0,
+            &[],
+        ));
+        bytes.extend(packet_w(
+            at,
+            120_000,
+            false,
+            server_seq,
+            client_seq + payload.len() as u32,
+            ACK,
+            32_768,
+            &[],
+        ));
+        client_seq += payload.len() as u32;
+    }
+    bytes
+}
+
+/// PCAP-BENCH-008: large mixed-protocol traffic — TCP conversations, DNS
+/// transactions and keep-alive HTTP, interleaved.
+pub fn bench_mixed_large(cycles: u32) -> Vec<u8> {
+    let request = vec![b'G'; 40];
+    let response = vec![b'R'; 20];
+    let http_request = http_request("/api/item");
+    let http_response = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone";
+    let mut bytes = global_header();
+    // The HTTP connection the cycles share (keep-alive).
+    bytes.extend(http_client(BASE_SECONDS, 0, 1_000, 0, SYN, &[]));
+    bytes.extend(http_server(
+        BASE_SECONDS,
+        10_000,
+        5_000,
+        1_001,
+        SYN_ACK,
+        &[],
+    ));
+    bytes.extend(http_client(BASE_SECONDS, 20_000, 1_001, 5_001, ACK, &[]));
+    let mut http_client_seq = 1_001u32;
+    let mut http_server_seq = 5_001u32;
+    for cycle in 0..cycles {
+        let (server_ip, client_port) = bench_server_and_port(cycle);
+        let dns_port = 40_000 + (cycle % 20_000) as u16;
+        let at = BASE_SECONDS + 1 + cycle;
+        // One TCP conversation on its own five-tuple.
+        let client_last = 1_001 + request.len() as u32;
+        let server_last = 5_001 + response.len() as u32;
+        bytes.extend(tcp_packet(
+            at,
+            0,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_000,
+            0,
+            SYN,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            10_000,
+            server_ip,
+            CLIENT,
+            SERVER_PORT,
+            client_port,
+            5_000,
+            1_001,
+            SYN_ACK,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            20_000,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_001,
+            5_001,
+            ACK,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            30_000,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_001,
+            5_001,
+            PUSH_ACK,
+            &request,
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            40_000,
+            server_ip,
+            CLIENT,
+            SERVER_PORT,
+            client_port,
+            5_001,
+            client_last,
+            PUSH_ACK,
+            &response,
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            50_000,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            client_last,
+            server_last,
+            FIN_ACK,
+            &[],
+        ));
+        // One DNS transaction on its own ephemeral port.
+        let id = (cycle % 65_535) as u16 + 1;
+        bytes.extend(udp_packet(
+            at,
+            300_000,
+            CLIENT,
+            SERVER,
+            dns_port,
+            DNS_SERVER_PORT,
+            &dns_query(id),
+        ));
+        bytes.extend(udp_packet(
+            at,
+            350_000,
+            SERVER,
+            CLIENT,
+            DNS_SERVER_PORT,
+            dns_port,
+            &dns_response(id, 0),
+        ));
+        // One HTTP exchange on the keep-alive connection.
+        bytes.extend(http_client(
+            at,
+            600_000,
+            http_client_seq,
+            http_server_seq,
+            PUSH_ACK,
+            &http_request,
+        ));
+        http_client_seq += http_request.len() as u32;
+        bytes.extend(http_server(
+            at,
+            700_000,
+            http_server_seq,
+            http_client_seq,
+            PUSH_ACK,
+            http_response,
+        ));
+        http_server_seq += http_response.len() as u32;
+    }
+    bytes
+}
+
+/// PCAP-BENCH-009: one-way traffic — attempts whose answers the capture
+/// never saw, on their own five-tuples.
+pub fn bench_one_way(attempts: u32) -> Vec<u8> {
+    let mut bytes = global_header();
+    for index in 0..attempts {
+        let (server_ip, client_port) = bench_server_and_port(index);
+        let at = BASE_SECONDS + index / 8;
+        let micros = (index % 8) * 100_000;
+        bytes.extend(tcp_packet(
+            at,
+            micros,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_000,
+            0,
+            SYN,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            micros + 50_000,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_001,
+            0,
+            PUSH_ACK,
+            b"GET / HTTP/1.1\r\n\r\n",
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            micros + 100_000,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_019,
+            0,
+            FIN_ACK,
+            &[],
+        ));
+    }
+    bytes
+}
+
+/// PCAP-BENCH-010: high anomaly and state cardinality — many flows, each
+/// repeating its handshake and pushing an unanswered segment.
+pub fn bench_high_cardinality(flows: u32) -> Vec<u8> {
+    let mut bytes = global_header();
+    for index in 0..flows {
+        let (server_ip, client_port) = bench_server_and_port(index);
+        let at = BASE_SECONDS + index / 8;
+        let micros = (index % 8) * 100_000;
+        bytes.extend(tcp_packet(
+            at,
+            micros,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_000,
+            0,
+            SYN,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            micros + 50_000,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_000,
+            0,
+            SYN,
+            &[],
+        ));
+        bytes.extend(tcp_packet(
+            at,
+            micros + 100_000,
+            CLIENT,
+            server_ip,
+            client_port,
+            SERVER_PORT,
+            1_001,
+            0,
+            PUSH_ACK,
+            b"q",
+        ));
+    }
+    bytes
+}
+
 /// Every committed sample, in the order `sample.yaml` lists them.
 pub fn fixtures() -> Vec<Fixture> {
     vec![
@@ -1775,6 +2903,22 @@ pub fn fixtures() -> Vec<Fixture> {
             file: "http-slow-over-budget.pcap",
             bytes: http_slow_over_budget(),
         },
+        // ─── A6 acceptance samples (PCAP-TEST-056..058) ──────────────────────
+        Fixture {
+            id: "mixed-protocol-001",
+            file: "mixed-protocol.pcap",
+            bytes: mixed_protocol(),
+        },
+        Fixture {
+            id: "high-flow-count-001",
+            file: "high-flow-count.pcap",
+            bytes: high_flow_count(),
+        },
+        Fixture {
+            id: "large-capture-001",
+            file: "large-capture.pcapng",
+            bytes: large_pcapng(),
+        },
     ]
 }
 
@@ -1843,6 +2987,11 @@ pub fn scan(bytes: &[u8]) -> (Vec<Vec<u8>>, bool) {
     if !known_signature(bytes) {
         return (Vec::new(), false);
     }
+    // The pcapng section pattern takes the block walk; the classic format
+    // keeps its global header and record list.
+    if bytes.get(..4) == Some(&[0x0a, 0x0d, 0x0d, 0x0a][..]) {
+        return scan_pcapng(bytes);
+    }
     let mut frames = Vec::new();
     // 24 bytes of global header precede the first record.
     let mut offset = 24;
@@ -1855,6 +3004,47 @@ pub fn scan(bytes: &[u8]) -> (Vec<Vec<u8>>, bool) {
         };
         frames.push(frame.to_vec());
         offset += 16 + stored;
+    }
+    (frames, false)
+}
+
+/// Walks pcapng blocks and returns the frame of every enhanced packet block.
+///
+/// A block whose stated length would cross the file, or whose trailing length
+/// does not repeat the header's, ends the walk with the truncation flag set —
+/// the same honesty the classic scanner reports for a cut record.
+fn scan_pcapng(bytes: &[u8]) -> (Vec<Vec<u8>>, bool) {
+    let mut frames = Vec::new();
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        let Some(head) = bytes.get(offset..offset + 8) else {
+            return (frames, true);
+        };
+        let total = u32::from_le_bytes(head[4..8].try_into().expect("four bytes")) as usize;
+        if total < 12 || offset + total > bytes.len() {
+            return (frames, true);
+        }
+        let block = &bytes[offset..offset + total];
+        let trailing =
+            u32::from_le_bytes(block[total - 4..].try_into().expect("four bytes")) as usize;
+        if trailing != total {
+            return (frames, true);
+        }
+        let kind = u32::from_le_bytes(block[..4].try_into().expect("four bytes"));
+        if kind == 6 {
+            // EPB: interface(4) + timestamps(8) + captured(4) + original(4)
+            // before the payload, which is padded out to four bytes.
+            let captured =
+                u32::from_le_bytes(block[20..24].try_into().expect("four bytes")) as usize;
+            let original =
+                u32::from_le_bytes(block[24..28].try_into().expect("four bytes")) as usize;
+            let data = &block[28..];
+            if captured > original || captured > data.len() {
+                return (frames, true);
+            }
+            frames.push(data[..captured].to_vec());
+        }
+        offset += total;
     }
     (frames, false)
 }
@@ -2060,8 +3250,8 @@ mod tests {
         let list = fixtures();
         assert_eq!(
             list.len(),
-            34,
-            "four original plus seven behaviour plus eleven exchange plus twelve anomaly samples"
+            37,
+            "four original plus seven behaviour plus eleven exchange plus twelve anomaly plus three acceptance samples"
         );
         let mut names: Vec<&str> = list.iter().map(|fixture| fixture.file).collect();
         names.sort_unstable();
@@ -2070,6 +3260,173 @@ mod tests {
         assert!(list.iter().all(|fixture| !fixture.bytes.is_empty()));
         assert_eq!(empty().len(), 24, "a container with no records");
         assert_eq!(scan(&empty()), (Vec::new(), false));
+    }
+
+    #[test]
+    fn the_mixed_sample_holds_two_conversations_of_two_kinds() {
+        let bytes = mixed_protocol();
+        let (frames, truncated) = scan(&bytes);
+        assert!(!truncated, "the file ends exactly after the ninth record");
+        assert_eq!(frames.len(), 9, "seven TCP records and two UDP records");
+        let tcp = frames.iter().filter(|frame| frame[14 + 9] == 6).count();
+        let udp = frames.iter().filter(|frame| frame[14 + 9] == 17).count();
+        assert_eq!((tcp, udp), (7, 2), "both transports are present");
+    }
+
+    #[test]
+    fn the_high_flow_sample_carries_eight_unique_address_pairs() {
+        let bytes = high_flow_count();
+        let (frames, truncated) = scan(&bytes);
+        assert!(!truncated, "the file ends exactly after the last record");
+        assert_eq!(frames.len(), 56, "eight conversations of seven records");
+        let mut servers: Vec<[u8; 4]> = frames
+            .iter()
+            .map(|frame| frame[30..34].try_into().expect("the destination"))
+            .filter(|address| *address != CLIENT)
+            .collect();
+        servers.sort_unstable();
+        servers.dedup();
+        assert_eq!(servers.len(), 8, "one server address per conversation");
+    }
+
+    #[test]
+    fn the_large_sample_is_pcapng_and_holds_the_classic_twins_frames() {
+        let bytes = large_pcapng();
+        assert_eq!(
+            &bytes[..4],
+            &[0x0a, 0x0d, 0x0d, 0x0a],
+            "the section pattern"
+        );
+        let (frames, truncated) = scan(&bytes);
+        assert!(
+            !truncated,
+            "the block walk reaches the final length exactly"
+        );
+        assert_eq!(frames.len(), 105, "handshake, fifty rounds, and the close");
+        let (classic_frames, _) = scan(&large_classic());
+        assert_eq!(
+            frames, classic_frames,
+            "the packets survive the container change"
+        );
+    }
+
+    #[test]
+    fn a_pcapng_block_that_crosses_the_file_is_reported_truncated() {
+        let whole = large_pcapng();
+        let cut = &whole[..whole.len() - 4];
+        let (frames, truncated) = scan(cut);
+        assert!(truncated, "the walk says where it stopped");
+        assert_eq!(frames.len(), 104, "the incomplete final block stays out");
+    }
+
+    #[test]
+    fn the_scenario_generators_carry_the_documented_shapes() {
+        // REQ-006 §12.1-4: two queries, no answers, one direction.
+        let (frames, _) = scan(&dns_one_way());
+        assert_eq!(frames.len(), 2);
+        assert!(frames.iter().all(|frame| frame[14 + 9] == 17), "UDP only");
+        // REQ-006 §12.1-8: the first frame is data, no handshake anywhere.
+        let (frames, _) = scan(&mid_session_start());
+        assert_eq!(frames.len(), 3);
+        let first_flags = frames[0][14 + 20 + 13];
+        assert_eq!(first_flags, PUSH_ACK, "the capture opens mid-session");
+        // REQ-006 §12.1-6: a completed handshake and a repeated segment each way.
+        let (frames, _) = scan(&retrans_with_high_rtt());
+        assert_eq!(frames.len(), 9);
+        // TCP sequence numbers live at Ethernet(14) + IPv4(20) + header offset 4.
+        let seqs: Vec<u32> = frames
+            .iter()
+            .map(|frame| u32::from_be_bytes(frame[38..42].try_into().expect("the sequence")))
+            .collect();
+        // The client sequence 1001 carries the ack, the request and its retransmission.
+        assert_eq!(
+            seqs.iter().filter(|seq| **seq == 1_001).count(),
+            3,
+            "the request side repeats the sequence"
+        );
+        // The server sequence 5001 carries the answer and its retransmission.
+        assert_eq!(
+            seqs.iter().filter(|seq| **seq == 5_001).count(),
+            2,
+            "the answer side repeats the sequence"
+        );
+    }
+
+    /// The five-tuple one frame belongs to, read the way the generator wrote
+    /// it: Ethernet(14) + IPv4 without options, so the protocol sits at +9 and
+    /// the ports at +34/+36.
+    fn tuple_of(frame: &[u8]) -> ([u8; 4], [u8; 4], u16, u16, u8) {
+        let protocol = frame[14 + 9];
+        let source: [u8; 4] = frame[14 + 12..14 + 16].try_into().expect("the source");
+        let destination: [u8; 4] = frame[14 + 16..14 + 20].try_into().expect("the destination");
+        let sport = u16::from_be_bytes(frame[34..36].try_into().expect("the source port"));
+        let dport = u16::from_be_bytes(frame[36..38].try_into().expect("the destination port"));
+        (source, destination, sport, dport, protocol)
+    }
+
+    #[test]
+    fn the_bench_datasets_carry_the_shapes_their_names_state() {
+        use std::collections::BTreeSet;
+        let flows_of = |frames: &[Vec<u8>]| {
+            frames
+                .iter()
+                .map(|frame| {
+                    let (source, destination, sport, dport, protocol) = tuple_of(frame);
+                    // Both directions of one conversation are one flow: order
+                    // the two endpoints so direction does not double-count it.
+                    let (low, high) = if (source, sport) <= (destination, dport) {
+                        ((source, sport), (destination, dport))
+                    } else {
+                        ((destination, dport), (source, sport))
+                    };
+                    (low, high, protocol)
+                })
+                .collect::<BTreeSet<_>>()
+        };
+        // PCAP-BENCH-001: complete conversations, one flow per conversation.
+        let (frames, truncated) = scan(&bench_small_tcp(4));
+        assert!(!truncated && frames.len() == 4 * 6);
+        assert_eq!(flows_of(&frames).len(), 4);
+        // PCAP-BENCH-002: six frames per short connection, all TCP.
+        let (frames, _) = scan(&bench_short_connections(16));
+        assert_eq!(frames.len(), 16 * 6);
+        assert!(frames.iter().all(|frame| tuple_of(frame).4 == 6));
+        // PCAP-BENCH-003: one flow from the handshake to the last round.
+        let (frames, _) = scan(&bench_long_lived_flow(32));
+        assert_eq!(frames.len(), 3 + 32 * 2);
+        assert_eq!(flows_of(&frames).len(), 1);
+        // PCAP-BENCH-004: a query and its answer per transaction, all UDP.
+        let (frames, _) = scan(&bench_dns_flood(64));
+        assert_eq!(frames.len(), 64 * 2);
+        assert!(frames.iter().all(|frame| tuple_of(frame).4 == 17));
+        // PCAP-BENCH-005: five frames per handshake, one flow each.
+        let (frames, _) = scan(&bench_tls_handshakes(16));
+        assert_eq!(frames.len(), 16 * 5);
+        assert_eq!(flows_of(&frames).len(), 16);
+        // PCAP-BENCH-006: the keep-alive connection carries every exchange.
+        let (frames, _) = scan(&bench_http_dense(32));
+        assert_eq!(frames.len(), 3 + 32 * 2);
+        assert_eq!(flows_of(&frames).len(), 1);
+        // PCAP-BENCH-007: the handshake, then segment + repeat + zero window +
+        // reopen per round.
+        let (frames, _) = scan(&bench_retransmission_window(8));
+        assert_eq!(frames.len(), 3 + 8 * 4);
+        // PCAP-BENCH-008: tcp + dns + http frames interleaved.
+        let (frames, _) = scan(&bench_mixed_large(8));
+        assert_eq!(frames.len(), 3 + 8 * (6 + 2 + 2));
+        let protocols: BTreeSet<u8> = frames.iter().map(|frame| tuple_of(frame).4).collect();
+        assert!(protocols.contains(&6) && protocols.contains(&17));
+        // PCAP-BENCH-009: every frame rides one direction only.
+        let (frames, _) = scan(&bench_one_way(16));
+        assert_eq!(frames.len(), 16 * 3);
+        assert!(
+            frames.iter().all(|frame| tuple_of(frame).0 != SERVER),
+            "no server frame anywhere"
+        );
+        // PCAP-BENCH-010: one flow per tuple, each repeating its handshake.
+        let (frames, _) = scan(&bench_high_cardinality(16));
+        assert_eq!(frames.len(), 16 * 3);
+        assert_eq!(flows_of(&frames).len(), 16);
     }
 
     /// The container signature, read the way the file writes it: little-endian.

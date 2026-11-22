@@ -15,7 +15,8 @@ use futures::{StreamExt, TryStreamExt};
 use pcap_adapter_filesystem::{AuthorizedAnalyzer, CaptureRoots};
 use pcap_adapter_tshark::{OutputFormat, TsharkAdapter, TsharkCommandSpec};
 use pcap_application::{
-    CaptureService, PacketService, RequestScope, TaskRegistry, TaskService, MAX_FILTER_BYTES,
+    CaptureService, PacketService, RequestScope, TaskRegistry, TaskReport, TaskService,
+    MAX_FILTER_BYTES,
 };
 use pcap_contracts::{CaptureRequest, FlowRequest, PacketPageRequest};
 use pcap_domain::{CaptureSource, TaskStatus};
@@ -747,4 +748,123 @@ async fn a_capture_offered_through_a_symlink_is_refused_by_default() {
         .expect("the named file is no link");
     assert_eq!(page.page_size(), 2);
     let _ = std::fs::remove_dir_all(&boundary.dir);
+}
+
+/// PCAP-SD-013 §8.1 (SRE-FS-006, the cross-task row of the §16 table): Task A
+/// never sees Task B's artifacts, even while both run against the same service
+/// surface.
+///
+/// The store's own unit tests prove the component isolates workspaces; what a
+/// component test cannot prove is that the assembled pipeline keeps two
+/// concurrent tasks' ledgers apart. So two tasks run here against one shared
+/// registry, each driven by an engine of a different size: each report carries
+/// only the records its own engine produced, re-reading one task's ledger is
+/// unchanged by the other's completion, and a task id that names nothing is a
+/// refusal rather than a neighbour's data.
+#[tokio::test]
+async fn concurrent_tasks_keep_their_ledgers_apart() {
+    let boundary = boundary("sec-cross-task", 16, None);
+    let bigger = engine(&boundary.dir, "engine-bigger", 64, None);
+    let bigger_adapter = TsharkAdapter::with_executable(&bigger, Duration::from_secs(60))
+        .with_output_format(OutputFormat::Fields);
+    let roots = CaptureRoots::new(vec![boundary.captures.clone()]).expect("authorize the root");
+    let metadata = Arc::new(roots.clone()) as Arc<dyn CaptureMetadataReader>;
+
+    let small_analyzer = Arc::new(AuthorizedAnalyzer::new(
+        roots,
+        Arc::new(boundary.adapter.clone()),
+    ));
+    let small: Arc<dyn PacketAnalyzer> = Arc::clone(&small_analyzer) as _;
+    let bigger_analyzer = Arc::new(AuthorizedAnalyzer::new(
+        CaptureRoots::new(vec![boundary.captures.clone()]).expect("authorize the root"),
+        Arc::new(bigger_adapter),
+    ));
+    let larger: Arc<dyn PacketAnalyzer> = Arc::clone(&bigger_analyzer) as _;
+
+    let registry = Arc::new(TaskRegistry::with_limits(2, Duration::from_secs(60)));
+    let small_tasks = TaskService::new(
+        Arc::clone(&registry),
+        Arc::new(
+            task_wiring(Arc::clone(&metadata), Arc::clone(&small))
+                .pipeline()
+                .expect("the assembly validates"),
+        ),
+    );
+    let larger_tasks = TaskService::new(
+        Arc::clone(&registry),
+        Arc::new(
+            task_wiring(metadata, Arc::clone(&larger))
+                .pipeline()
+                .expect("the assembly validates"),
+        ),
+    );
+    let request = || FlowRequest::new(basic(&boundary).display().to_string());
+
+    let small_run = small_tasks
+        .start_flows(request())
+        .expect("the first task is admitted");
+    let larger_run = larger_tasks
+        .start_flows(request())
+        .expect("the second task runs alongside it, not after it");
+
+    let small_report = wait_finished(&small_tasks, &small_run.task_id).await;
+    let larger_report = wait_finished(&larger_tasks, &larger_run.task_id).await;
+    assert_eq!(
+        small_report.status,
+        TaskStatus::Completed,
+        "{small_report:?}"
+    );
+    assert_eq!(
+        larger_report.status,
+        TaskStatus::Completed,
+        "{larger_report:?}"
+    );
+    // Each ledger reports exactly the volume its own engine produced: more
+    // would be borrowed work, less would be a lost share of it.
+    assert_eq!(
+        small_report.progress.records_processed(),
+        16,
+        "the small task's ledger: {:?}",
+        small_report.progress
+    );
+    assert_eq!(
+        larger_report.progress.records_processed(),
+        64,
+        "the larger task's ledger: {:?}",
+        larger_report.progress
+    );
+    // Re-reading one ledger after the other task finished changes nothing.
+    let again = small_tasks
+        .status(&small_run.task_id)
+        .await
+        .expect("the finished task stays tracked");
+    assert_eq!(again.progress.records_processed(), 16);
+    // An id that names no task is refused, not answered from a neighbour.
+    let stranger = small_tasks
+        .status("00000000-0000-0000-0000-000000000000")
+        .await;
+    assert!(
+        stranger.is_err(),
+        "a stranger id must not resolve: {stranger:?}"
+    );
+    let _ = std::fs::remove_dir_all(&boundary.dir);
+}
+
+/// Waits until one task leaves every active state, then returns its report.
+async fn wait_finished(tasks: &TaskService, task_id: &str) -> TaskReport {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let report = tasks
+            .status(task_id)
+            .await
+            .expect("a task this test started stays tracked");
+        if !report.status.is_active() {
+            return report;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "task {task_id} never left the active states"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }

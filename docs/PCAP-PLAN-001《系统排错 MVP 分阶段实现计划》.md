@@ -76,6 +76,8 @@ Rust 源码约 16.9k 行，9 crate 全部就位，对应 SD-014 §23 的 **P0~P4
 | MCP | T10 anomaly_detect、T12 troubleshooting_analyze、T13 evidence_get | **已关闭（A3+A4）**：T10 + T13 由 A3 交付；T12 由 A4.11 交付为 task 型（`pending_troubleshooting` 外壳 + 12 工具收敛断言 `the_twelve_contracted_tools_are_registered`），MVP 12 工具全部在线 | A3+A4 |
 | 治理 | 检测规则配置、资源预算、安全/可靠性配置、Stage 流水线、Artifact 管理 | **已关闭（A5）**：`[detection]` 双轨、`[detection.resource]` 六键与 `[artifacts]` 由 A3 消费；A5 交付 ResourceBudget + 准入（并发/排队取严、超限拒绝）、PipelineRun 统一调度（R-07 消除）、`[resources]` 七键与 `[security]` 三键转生效、环境隔离与任务工作区清理（取证见 §4-A5） | A5 |
 
+**A6 完成后的缺口状态**：L1~L7 测试分层收口（81 项 ITE 逐项映射 + 6 项补缺、L5 12 工具契约、L6 十场景 + TS-007 全链、L7 十数据集基准/稳定性/安全补缺），样本库 24 项逻辑样本全部落库（37 manifest 过 `test_data.rs` 校验链）；SD-014 §19 十四准入与 §18 ITE-AC-001~031 自动化为 `scripts/acceptance.sh` 并入 `check.sh` 与 CI（A6.6）。**M6/MVP 达成**（逐项取证见 §4-A6 的实施状态与取证表；验收报告 `docs/PCAP-ACCEPT-001`）。无 P0/P1 遗留缺陷，P2 遗留 G-01~G-03（§11.6）有处置计划（PCAP-ACCEPT-001 §3）；REQ-004 §11 七项完成判定全部满足。
+
 **A5 完成后的缺口状态**：统一流水线运行时、资源与安全预算落地，12 工具全部在线且契约加固完成，**M5 判据达成**（逐项取证见 §4-A5 的实施状态与取证表）。治理链（预算准入 → Stage 调度 → 生命周期 → 取消/超时 → 清理）由同一条 PipelineRun 承载；R-07 的两套执行路径并存风险关闭（A3/A4 临时闭包装配已移除）。REQ-004 §8.7 七项 MCP 验收逐条通过；并发不突破预算与取消无残留由专项测试证明。PCAP-BENCH-001~010 全量跑分与 L1~L7 全量测试留 A6。
 
 **A4 完成后的缺口状态**：诊断链 L1~L6（关联→假设→证据评估→竞争评分→定位→解释）、时间线与十二章报告全部关闭，**M4 判据达成**。六类场景的诊断输出含假设、反证、限制与 INDETERMINATE（`tests/integration/diagnosis_expected.rs` 10 测）；REQ-004 §7 输出七段全部有实现（DTO `TroubleshootingData` 七段 + `diagnosis_extras` 映射，REQ 派生词表见 §11.6）；REQ-004 §8.6 六项逐条通过（见 §4-A4 的 M4 取证）；任何结论可回溯 Packet 引用（`assert_every_claim_resolves` 遍历断言），证据不足即降级 INDETERMINATE 并标注原因。治理项（资源预算、准入与 Stage 调度）留 A5；TS-007 综合排错端到端场景与 REQ-006 §12.1 的多现象叠加组合（第 4/6/8 项）留 A6。
@@ -415,6 +417,185 @@ REQ-004 §8.7 七项逐条：① 首期 Tools 全部可调用 → `the_twelve_co
 **交付物**：版本化测试数据集 + 全链路测试 + MVP 验收报告。
 **出口准则**：SD-014 §19 十四条准入全绿；无 P0/P1 遗留缺陷；P2 有处置计划；REQ-004 §11 七项完成判定全部满足。
 
+**实施状态（A6.1~A6.7 已全部完成，M6/MVP 达成）**：
+
+| 工作项 | 落点 | 关键测试名（断言名） | 证据 |
+|---|---|---|---|
+| A6.1 样本库收口 | `tests/fixtures/synth.rs`（pcapng writer SHB+IDB+EPB；`mixed_protocol`/`high_flow_count`/`dns_one_way`/`mid_session_start`/`retrans_with_high_rtt`）、`tests/fixtures/{mixed-protocol,high-flow-count,large-capture}.pcap[ng]` + `manifests/PCAP-TEST-056~058.json`、`tests/integration/test_data.rs` 适配 | `the_mixed_sample_holds_two_conversations_of_two_kinds`、`the_high_flow_sample_carries_eight_unique_address_pairs`、`the_large_sample_is_pcapng_and_holds_the_classic_twins_frames`、`a_pcapng_block_that_crosses_the_file_is_reported_truncated`、`the_scenario_generators_carry_the_documented_shapes` | 24 项逻辑样本全部落库，37 manifest 过校验链（包数从 pcapng EPB 读出）；SD-014 §4.3 的 017→056、022→057、021→058（DR-025/026） |
+| A6.2 L2/L3/L4 补齐 | 81 项映射表（本节附表）+ 缺口测试：`crates/pcap-domain/tests/{flow_engine,exchange_dns}.rs`、`crates/pcap-adapter-filesystem/tests/filesystem.rs`、L4 各文件 | `an_ipv6_pair_merges_both_directions_and_stays_apart_from_ipv4`、`the_same_transaction_id_under_two_names_stays_two_transactions`、`an_unmatched_response_and_an_unanswered_query_end_incomplete` 等（附表标「本批新增」的 6 项） | 81 项全部给出证据测试名：77 项既有映射 + 6 项补缺（DR-027），无重写 |
+| A6.3 L5 MCP 契约 | `tests/mcp/stdio.rs`（12 工具逐工具契约 + 六类错误语义区分 + 工作流 A/B） | `the_twelve_contracted_tools_are_registered`、`the_error_semantics_stay_distinguishable_across_their_kinds`、`terminal_states_cannot_be_rewrite` | 契约零破坏；INDETERMINATE 不得包装为调用失败由专测锚定 |
+| A6.4 L6 端到端收尾 | `tests/integration/diagnosis_expected.rs`（REQ-006 §12.1 场景 4/6/8）+ `tests/integration/e2e_scenarios.rs`（TS-007 七段全链 + SD-014 §14 六场景逐条） | `ts_007_walks_the_whole_troubleshooting_chain_over_a_mixed_capture`、`a_failed_handshake_states_the_boundary_a_one_sided_capture_cannot_cross`、`retransmissions_over_a_slow_path_carry_their_statistics_and_their_bounds`、`a_one_way_capture_reports_what_it_saw_without_asserting_the_peer_silent`、`capture_limitations_are_structured_and_read_into_the_reason` | 十诊断场景全覆盖（批次 4 场景 4/6/8 由批次 1 三组合生成器驱动）；TS-001~TS-007 映射表见下附表 |
+| A6.5 L7 非功能 | `tests/fixtures/synth.rs`（PCAP-BENCH-001~010 十数据集生成器）、`crates/pcap-infrastructure/benches/`（九指标记录法 + `R_TSHARK_BENCH_SCALE`）、`tests/integration/stability.rs`（新）、`tests/integration/security.rs`（跨 Task 补缺） | `repeated_rounds_leave_the_process_exactly_as_they_found_it`、`concurrent_tasks_keep_their_ledgers_apart`、`the_bench_datasets_carry_the_shapes_their_names_state` | BENCH 十数据集实跑（见 M6 取证段）；稳定性四观察（slot 归还/进程回收/临时清理/metrics 不棘轮）单测锚定 |
+| A6.6 验收门禁 | `scripts/acceptance.sh`（新）+ `scripts/check.sh` 接线 + `.github/workflows/ci.yml`（Acceptance gate 步骤） | acceptance.sh 逐条输出 admission-01~14 + ITE-AC-001~031；`a_real_engine_reads_the_committed_samples`、`a_cancelled_engine_is_killed_and_reaped`（有引擎判绿 / 无引擎按 self-skip 惯例 PASS） | 45 条全 PASS，末行 `acceptance: 14+31 items all green`；workspace 测试只跑一次（acceptance 从 check.sh 同一日志判定） |
+| A6.7 验收报告 | `docs/PCAP-ACCEPT-001《MVP 验收报告》.md`（新）+ 本文件回填 | —（文档交付物） | 结果矩阵（14 准入 + 31 ITE-AC + REQ-004 §11 七项）逐条；缺陷 P0/P1 无、P2 G-01~03 有处置计划；BENCH 数据表；§17.5 记录项 |
+
+**M6 取证（A6 收口实测）**：
+
+- `cargo test --workspace`：**1331 passed / 0 failed / 0 ignored**（32 个测试目标全 `test result: ok`；真机项按 self-skip 惯例显式跳过——本机无 TShark，CI integration job 注入 `R_TSHARK_BINARY=/usr/bin/tshark` 验证真机路径）。
+- `sh scripts/check.sh`：**EXIT=0**（fmt → check → clippy → `tests: workspace green` → 20 条禁止边 → traceability 31 rules → `acceptance: 14+31 items all green` → `quality gate passed`）。
+- PCAP-BENCH-001~010：`R_TSHARK_BENCH_SCALE=1` 实跑十数据集，九指标全记录（数据表见 PCAP-ACCEPT-001 §4；DR-025 现场生成不入 git）。
+- 环境：worktree 基于 commit d8c9668（全程未 commit）；rustc 1.99.1；macOS 26.6.2 arm64（Apple M1 8 核 / 16GB / SSD）；TShark 本机未装。
+- 缺陷：P0/P1 无；P2 三项（G-01~G-03，§11.6）有处置计划（PCAP-ACCEPT-001 §3）。REQ-004 §11 七项完成判定逐条满足（PCAP-ACCEPT-001 §1.3）。
+
+**附表：SD-014 §5~§12 的 81 项 ITE 逐项映射（DR-027 执行，A6.2 落地）**。映射原则：逐项给出证据测试名，给不出即补测，不重写已绿测试；测试名即断言名，标注（本批新增）者为 A6.2 补缺目标；落点缩写——L1=`crates/*/src` 内单测、L3=`crates/pcap-adapter-*/tests`、L4=`tests/integration/*.rs`、L5=`tests/mcp/stdio.rs`。
+
+§5 解析适配引擎（ITE-PAE，13 项）：
+
+| ITE | 要点 | 证据测试名 | 落点 |
+|---|---|---|---|
+| PAE-001 | PCAP 文件验证 | `the_committed_containers_recognize_their_formats_from_disk`（本批新增）、`metadata_reports_typed_format_and_size` | L3 adapter-filesystem、L1 |
+| PAE-002 | PCAPNG 文件验证 | `the_committed_containers_recognize_their_formats_from_disk`（本批新增，PcapNg 识别 + 105 帧读回）、`the_large_sample_is_pcapng_and_holds_the_classic_twins_frames` | L3、synth |
+| PAE-003 | TShark 版本探测 | `a_version_banner_that_cannot_be_read_leaves_the_formats_conservative`、`a_real_engine_reads_the_committed_samples` | L3 engine.rs |
+| PAE-004 | Fields 输出解析 | `an_ipv4_tcp_record_maps_onto_every_typed_field`、`fields_and_ek_agree_on_the_same_packet`、`a_record_without_a_trailing_newline_still_decodes` | adapter-tshark decode |
+| PAE-005 | JSON 输出解析 | `the_record_envelope_is_unwrapped_to_the_protocol_map`、`nested_sub_dissectors_keep_their_hierarchy`、`scalars_that_are_not_strings_survive_as_text` | adapter-tshark json_tree |
+| PAE-006 | EK 输出流式解析 | `the_index_record_carries_no_packet`、`array_occurrences_use_the_first_value_and_scalars_still_work`、`malformed_json_names_the_offending_record` | adapter-tshark ek |
+| PAE-007 | 时间戳精度保留 | `epoch_digits_become_a_timestamp_without_float_drift`、`unreadable_timestamps_are_rejected_not_guessed`、`precision_is_kept_not_raised` | domain observation、timeline |
+| PAE-008 | 报文长度映射 | `a_missing_cap_len_inherits_the_on_wire_length`、`udp_payload_is_the_declared_span_without_its_header` | adapter-tshark、domain observation |
+| PAE-009 | 缺失字段处理 | `empty_columns_stay_absent_rather_than_zero`、`unreadable_values_never_become_a_silent_zero`、`value_helper_ignores_empty_cells_before_a_match` | adapter-tshark decode |
+| PAE-010 | 畸形记录隔离 | `a_record_without_a_frame_number_is_dropped_and_reported`、`an_unreadable_address_quarantines_the_layer_it_belongs_to`、`non_utf8_columns_are_reported_as_a_parse_failure`、`a_malformed_capture_fails_in_a_bounded_way` | adapter-tshark、L4 security |
+| PAE-011 | TShark 异常退出 | `an_engine_that_fails_reports_its_exit_rather_than_an_empty_page`、`an_executable_that_is_not_there_is_reported_as_such` | L3 engine.rs |
+| PAE-012 | 取消与进程回收 | `a_cancelled_engine_is_killed_and_reaped`、`an_engine_that_never_finishes_hits_the_deadline_it_was_given` | L3 engine.rs |
+| PAE-013 | 大文件流式处理 | `progress_and_totals_stay_consistent`、`large_captures_are_hashed_block_by_block`、`an_engine_that_rambles_is_cut_off_by_the_output_budget` | application scan、adapter-filesystem、L3 |
+
+§6 Flow/Session 重建（ITE-FSE，13 项）：
+
+| ITE | 要点 | 证据测试名 | 落点 |
+|---|---|---|---|
+| FSE-001 | IPv4 Flow 重建 | `both_directions_share_one_key`、`an_ipv4_tcp_row_is_standardized_layer_by_layer`、`tcp_handshake_completes_established_and_closes_without_anomalies` | flow/service、mapping、L4 transport_expected |
+| FSE-002 | IPv6 Flow 重建 | `an_ipv6_pair_merges_both_directions_and_stays_apart_from_ipv4`（本批新增）、`ipv6_and_link_layers_fall_back_in_order`、`an_ipv6_row_uses_the_next_header_as_protocol_number` | L2 domain/tests/flow_engine、adapter-tshark |
+| FSE-003 | 双向 Flow 归并 | `both_directions_land_on_the_same_session`、`both_directions_land_on_one_session` | session/model、session/service |
+| FSE-004 | TCP TransportSession | `only_tcp_records_open_a_session`、`a_normal_handshake_produces_only_the_establishment_fact`、`the_transport_protocol_labels_the_flow` | session/service、transport/facts、flow/service |
+| FSE-005 | UDP 通信关联 | `a_udp_flow_is_not_reported_as_a_tcp_session`、`a_udp_observation_becomes_a_datagram`、`a_udp_pair_keeps_one_canonical_identity` | anomaly 规则输入、session |
+| FSE-006 | TCP 握手状态迁移 | `a_full_handshake_walks_through_the_phases`、`a_completed_handshake_and_close_are_reported_as_observed`、`tcp_handshake_completes_established_and_closes_without_anomalies` | transport/state、session/model、L4 |
+| FSE-007 | TCP RST 状态处理 | `a_reset_after_data_keeps_the_phase_it_ended`、`reset_dominates_the_lifecycle`、`tcp_reset_terminates_the_connection_as_a_refusal` | transport/state、session/model、L4 |
+| FSE-008 | TCP FIN 关闭 | `closing_needs_both_fin_and_the_acknowledgement_after_them`、`a_completed_handshake_and_close_are_reported_as_observed` | transport/state、session/model |
+| FSE-009 | 单向抓包 | `tcp_one_way_marks_the_capture_unidirectional_and_the_handshake_incomplete`、`one_way_capture_quality_arms_hyp_cap_001`、`a_real_engine_reports_the_one_way_sample_as_unidirectional` | L4、diagnosis rules、L3 真机 |
+| FSE-010 | 不完整会话 | `a_half_open_handshake_stays_incomplete`、`a_still_open_attempt_is_reported_as_in_progress`、`the_capture_end_boundary_is_never_read_as_a_closure` | session/model、transport/state |
+| FSE-011 | HTTP Keep-Alive | `http_keepalive_produces_two_exchanges` | L4 exchange_expected |
+| FSE-012 | 高 Flow 数量 | `a_high_flow_count_keeps_one_flow_per_tuple_and_ranks_stably`（本批新增）、`ranking_is_heaviest_first_and_stable`、`the_high_flow_sample_carries_eight_unique_address_pairs` | L2 flow_engine、flow/service、synth |
+| FSE-013 | Session 状态清理 | `the_table_releases_oldest_windows_to_stay_bounded`、`the_table_refuses_new_pairs_once_it_is_full`、`silence_beyond_the_threshold_starts_a_new_window` | session/model |
+
+§7 协议交互重建（ITE-PER，12 项）：
+
+| ITE | 要点 | 证据测试名 | 落点 |
+|---|---|---|---|
+| PER-001 | DNS 正常交互 | `dns_normal_completes_transaction` | L4 exchange_expected |
+| PER-002 | DNS 请求重试 | `a_repeated_identical_query_is_one_transaction_marked_as_a_retry`（本批新增）、`dns_retry_classifies_possible_retry`、`a_confirmed_retry_is_reported_whole_and_a_possible_one_as_partial` | L2 exchange_dns、L4、rules/dns |
+| PER-003 | DNS 无响应 | `an_unmatched_response_and_an_unanswered_query_end_incomplete`（本批新增）、`dns_timeout_marks_incomplete_on_eof`、`a_query_answered_long_after_the_budget_is_a_timeout` | L2、L4、rules/dns |
+| PER-004 | DNS TxID 歧义 | `the_same_transaction_id_under_two_names_stays_two_transactions`、`a_repeated_identical_query_is_one_transaction_marked_as_a_retry`、`an_unmatched_response_and_an_unanswered_query_end_incomplete`（均本批新增） | L2 exchange_dns（多因子键，SD-004 §5.3） |
+| PER-005 | TLS 正常握手 | `tls_handshake_completes_with_server_hello`、`a_confirmed_completion_is_judged_and_found_normal` | L4、rules/tls |
+| PER-006 | TLS Alert | `tls_alert_marks_state_alerted`、`a_visible_alert_is_reported_with_level_and_description` | L4、rules/tls |
+| PER-007 | TLS 1.3 可见性 | `tls13_encrypted_marks_visibility_limited`、`an_encrypted_inferred_completion_is_not_claimed_complete`、`encrypted_records_hide_alerts_the_rule_cannot_see` | L4、rules/tls |
+| PER-008 | HTTP 请求响应关联 | `http_normal_completed`、`a_paired_response_leaves_nothing_for_the_pairing_rule_to_report` | L4、rules/http |
+| PER-009 | HTTP Keep-Alive | `http_keepalive_produces_two_exchanges` | L4 |
+| PER-010 | HTTP Slow Response | `a_slow_response_is_timed_as_time_to_first_byte`、`an_untimed_interaction_cannot_be_called_slow`、`a_missing_slow_threshold_is_insufficient_data` | rules/http |
+| PER-011 | HTTP Unmatched | `an_unpaired_response_is_reported_without_blaming_the_server`、`a_response_whose_completion_was_never_observed_cannot_be_judged` | rules/http |
+| PER-012 | 请求响应时间精度 | `samples_are_min_max_and_integer_mean`、`a_missing_timestamp_is_counted_instead_of_invented`、`precision_is_kept_not_raised` | transport/rtt、window、timeline |
+
+§9 诊断推断引擎（ITE-TIE，12 项）：
+
+| ITE | 要点 | 证据测试名 | 落点 |
+|---|---|---|---|
+| TIE-001 | TCP SYN 无响应 | `tcp_connection_failure_selects_hyp_tcp_001_with_cited_support`、`an_unanswered_syn_is_measured_to_the_last_observed_segment` | L4 diagnosis_expected、transport/state |
+| TIE-002 | TCP RST | `triggers_of_the_same_template_keep_one_candidate`（断言 TcpReset→HYP-TCP-004）、`tcp_reset_terminates_the_connection_as_a_refusal` | diagnosis rules、L4 |
+| TIE-003 | TCP 重传 | `retransmissions_arm_hyp_tcp_002_not_hyp_tcp_001`、`tcp_retransmission_is_counted_by_the_domain_sequence_anchor` | rules、L4 |
+| TIE-004 | DNS NXDOMAIN | `an_authoritative_nxdomain_is_never_dressed_up_as_a_fault`、`nxdomain_states_the_protocol_fact_without_a_verdict_about_intent` | L4、rules/dns |
+| TIE-005 | DNS 超时 | `a_query_answered_long_after_the_budget_is_a_timeout`、`dns_timeout_marks_incomplete_on_eof` | rules/dns、L4 |
+| TIE-006 | TLS Alert | `tls_handshake_failure_selects_hyp_tls_001`、`a_visible_alert_is_reported_with_level_and_description` | L4、rules/tls |
+| TIE-007 | HTTP 5xx | `http_server_error_selects_hyp_http_002_in_the_application_domain`、`each_error_class_is_reported_with_the_status_that_caused_it` | L4、rules/http |
+| TIE-008 | HTTP 慢响应 | `every_built_in_rule_reports_the_phenomenon_its_scenario_shows`、`observed_anomalies_without_a_template_stay_unexplained_not_invented`（十模板无慢响应假设，现象层如实呈现不编造） | L4 anomaly_expected、L4 diagnosis_expected |
+| TIE-009 | 单向抓包 | `one_way_capture_quality_arms_hyp_cap_001`、`tcp_one_way_marks_the_capture_unidirectional_and_the_handshake_incomplete` | rules、L4 |
+| TIE-010 | 不完整 PCAP | `a_truncated_reading_degrades_the_conclusion_to_indeterminate`、`the_status_follows_what_the_diagnosis_produced`（含 Indeterminate 态） | L4、domain result |
+| TIE-011 | 多个竞争假设 | `triggers_of_the_same_template_keep_one_candidate`（同模板候选归一不竞速）、`the_rank_orders_by_the_six_dimensions`、`ties_keep_their_input_order` | rules、scoring |
+| TIE-012 | 证据不足 | `every_unmet_condition_yields_an_indeterminate_finding`、`anomalies_without_decidable_evidence_stay_indeterminate`、`a_missing_candidate_or_below_threshold_hypothesis_stays_indeterminate` | finding、L4 |
+
+§10 证据与工件管理（ITE-EAM，10 项）：
+
+| ITE | 要点 | 证据测试名 | 落点 |
+|---|---|---|---|
+| EAM-001 | Packet Evidence 追溯 | `a_supported_candidate_maps_its_frames_to_issued_ids`、`findings_cite_only_evidence_the_index_resolves`、`a_packet_reference_names_one_frame_and_stays_valid` | diagnosis/evidence、timeline、evidence/reference |
+| EAM-002 | Flow Evidence 追溯 | `truncated_evidence_is_measured_not_assumed`、`the_timeline_orders_what_the_run_saw_into_citable_event_ids` | services/session、diagnosis/service |
+| EAM-003 | Session Evidence 追溯 | `a_session_reference_names_its_carrier`、`an_application_session_is_associated_once_per_transport` | session/service |
+| EAM-004 | Anomaly Evidence 关联 | `two_anomalies_citing_one_frame_share_evidence`、`a_record_citing_a_frame_already_cited_shares_its_evidence_id` | detection/correlation、aggregation |
+| EAM-005 | CounterEvidence 关联 | `a_cited_counter_record_stronger_than_support_contradicts`、`a_counter_record_without_a_traceable_id_stays_an_open_question` | diagnosis/evidence |
+| EAM-006 | DerivedMetric 来源 | `derivation_cites_inputs_without_copying_them`、`every_finding_resolves_to_the_configuration_it_was_judged_under` | evidence/model、L4 anomaly_expected |
+| EAM-007 | Artifact 完整性 | `matches_the_published_vectors`、`chunk_boundaries_do_not_change_the_digest`、`a_reference_to_a_file_that_vanished_reports_missing_content` | filesystem sha256、artifact_store |
+| EAM-008 | Artifact 生命周期 | `a_run_artifact_round_trips_through_the_typed_store`、`a_temporary_artifact_is_named_relative_to_its_task_and_never_absolute`、`cleanup_removes_the_task_directory_and_its_files`、`keeping_files_survives_a_cleanup_when_the_configuration_asks_for_it` | execution/artifacts、artifact_store |
+| EAM-009 | 跨 Task 访问拒绝 | `one_task_cannot_read_another_task_by_guessing_its_path`、`an_escaping_or_absolute_path_is_refused_rather_than_followed`、`an_invalid_task_identifier_names_no_workspace` | artifact_store |
+| EAM-010 | 临时文件清理 | `cleanup_drops_the_memory_content_and_the_workspace`、`a_finished_task_leaves_no_workspace_to_clean` | artifact_store、registry |
+
+§11 Timeline & Report（ITE-TR，10 项）：
+
+| ITE | 要点 | 证据测试名 | 落点 |
+|---|---|---|---|
+| TR-001 | Timeline 排序 | `the_four_keys_order_the_facts`、`equal_time_and_frame_break_by_source_priority`、`a_zero_bound_still_orders_at_least_one_event` | diagnosis/timeline |
+| TR-002 | 时间精度表达 | `precision_is_kept_not_raised`、`untimed_conclusions_come_after_the_timed_facts` | timeline |
+| TR-003 | 多来源事件合并 | `the_timeline_orders_what_the_run_saw_into_citable_event_ids`、`equal_time_and_frame_break_by_source_priority` | diagnosis/service、timeline |
+| TR-004 | Markdown 报告生成 | `all_twelve_chapters_render_in_order`、`unavailable_chapters_state_their_reason_inline`、`the_builder_fills_all_twelve_chapters_from_the_runs` | report/markdown、report/builder |
+| TR-005 | JSON 报告生成 | `the_sixteen_top_level_fields_render_in_order`、`unknowns_stay_null_and_absent_facts_are_not_invented`、`the_byte_ceiling_refuses_and_says_so` | report/json |
+| TR-006 | Evidence 引用完整性 | `findings_cite_only_evidence_the_index_resolves`、`unregistered_cited_evidence_is_an_error`、`the_evidence_cap_truncates_and_counts` | timeline、report/validation、diagnosis/evidence |
+| TR-007 | Limitations 输出 | `limitations_accumulate_in_order`、`limitations_precede_recommendations`、`an_empty_timeline_is_stated_unreliable` | evidence/model、report/model、timeline |
+| TR-008 | 敏感字段脱敏 | `logs_carry_no_payload_no_expression_and_no_engine_path`、`a_path_that_is_only_a_root_still_redacts` | L4 security、mcp mapper |
+| TR-009 | PARTIAL 结果报告 | `the_status_follows_what_the_diagnosis_produced`（PartialAnalysis 态）、`a_partial_stage_maps_to_succeeded_with_warnings`、`without_a_diagnosis_the_conclusion_chapters_state_why` | domain result、run、builder |
+| TR-010 | INDETERMINATE 报告 | `a_truncated_reading_degrades_the_conclusion_to_indeterminate`、`the_status_follows_what_the_diagnosis_produced`（Indeterminate 态）、`the_six_statements_render_whether_or_not_they_apply` | L4、result、report/summary |
+
+§12 编排与任务生命周期（ITE-AOE，11 项）：
+
+| ITE | 要点 | 证据测试名 | 落点 |
+|---|---|---|---|
+| AOE-001 | 完整 Stage 流程 | `the_chain_runs_from_validation_to_report`、`the_standard_plan_runs_validation_first_and_report_last`、`the_wiring_assembles_the_nine_stage_registry` | task/pipeline、execution |
+| AOE-002 | Stage 依赖检查 | `a_missing_dependency_is_rejected`、`a_cycle_never_produces_a_plan`、`a_required_input_without_its_producer_is_rejected` | execution/pipeline、plan |
+| AOE-003 | Stage 并行执行 | `the_report_is_the_same_whether_one_worker_or_sixteen_walk_the_table`、`the_chain_schedules_in_dependency_order`、`a_stage_never_starts_before_its_dependency_finished` | L4、scheduler/executor |
+| AOE-004 | Stage 失败传播 | `a_failed_harvest_is_located_by_stage`、`a_continue_policy_failure_lets_the_dependent_run`、`a_timed_out_harvest_is_located_not_dressed_up` | run、executor |
+| AOE-005 | Partial Input 继续执行 | `a_partial_stage_maps_to_succeeded_with_warnings`、`only_timeout_and_cancellation_allow_partial_results` | run、ports/error |
+| AOE-006 | Task 取消 | `a_cancelled_task_leaves_no_engine_process`、`cancellation_stops_the_engine_and_reports_cancelled`、`a_cancelled_queued_task_never_runs_and_frees_its_slot` | L4 security、registry |
+| AOE-007 | Task 超时 | `a_task_past_its_deadline_ends_timed_out_with_its_token_fired`、`an_engine_that_never_finishes_hits_the_deadline_it_was_given`、`timeout_stops_the_engine_and_reports_timeout` | registry、L3 engine.rs |
+| AOE-008 | Stage Attempt 历史 | `an_attempt_records_when_it_ran_and_why_it_stopped`、`a_second_attempt_is_a_fresh_record_not_a_rewrite`、`history_for_a_task_the_registry_does_not_track_is_dropped` | task/stage_state、registry |
+| AOE-009 | Task 终态不可逆 | `terminal_states_cannot_be_rewrite`、`illegal_jumps_are_rejected`、`accepting_a_task_checks_its_first_transition` | task/model、registry |
+| AOE-010 | 资源释放 | `concurrent_scans_cannot_exceed_the_configured_process_slots`、`a_finished_task_leaves_no_workspace_to_clean`、`cleanup_drops_the_memory_content_and_the_workspace` | L4 security、registry、artifact_store |
+| AOE-011 | 服务关闭过程 | `a_resource_reads_back_and_the_server_stops_with_the_client`、`a_stop_signal_is_answered_and_stated_in_the_log`、`a_grace_period_stays_inside_the_promised_shutdown` | L5 stdio、mcp-server |
+
+映射统计：81 项全部给出证据测试名；其中 4 项既有测试覆盖缺失、由 A6.2 补缺（FSE-002/FSE-012 落 `pcap-domain/tests/flow_engine.rs`、PER-004 落 `pcap-domain/tests/exchange_dns.rs`、PAE-002 强化落 `pcap-adapter-filesystem/tests/filesystem.rs`），共 6 项新测试；其余 77 项映射既有测试，不重写。
+
+**附表：TS-001~TS-007 用户场景 → 证据测试名映射（A6.4 落地，REQ-004 §2 逐场景）**。每场景按“系统需要”清单逐项映射；端到端行引用 `tests/integration/e2e_scenarios.rs`（全链真样本），其余为 L1/L4 断言名。
+
+| 场景 | 系统需要（REQ-004 §2 摘要） | 证据测试名 | 落点 |
+|---|---|---|---|
+| TS-001 TCP 连接失败 | 识别 SYN/SYN-ACK/握手完成 | `a_full_handshake_walks_through_the_phases`、`tcp_handshake_completes_established_and_closes_without_anomalies` | transport/state、L4 transport_expected |
+| TS-001（续） | SYN 重传/握手超时 | `tcp_one_way_marks_the_capture_unidirectional_and_the_handshake_incomplete`、`a_half_open_handshake_stays_incomplete`、`an_unanswered_syn_is_measured_to_the_last_observed_segment` | L4、transport/state |
+| TS-001（续） | 检测 RST；阶段判断 + Packet 证据 | `tcp_reset_terminates_the_connection_as_a_refusal`、`reset_dominates_the_lifecycle`；`tcp_connection_failure_selects_hyp_tcp_001_with_cited_support` | L4、session/model |
+| TS-001（续） | 端到端（SD-014 §14.1） | `a_failed_handshake_states_the_boundary_a_one_sided_capture_cannot_cross` | e2e_scenarios |
+| TS-002 网络访问超时 | Flow 定位/双向重建 | `both_directions_share_one_key`、`both_directions_land_on_the_same_session` | flow/service、session/service |
+| TS-002（续） | 重传/重复 ACK | `retransmissions_arm_hyp_tcp_002_not_hyp_tcp_001`、`duplicate_ack_runs_are_reported_as_an_observation`、`duplicate_acknowledgements_are_counted_per_run` | rules、transport/facts |
+| TS-002（续） | 零窗口 | `a_persisting_zero_window_states_its_longest_run`、`a_persistent_zero_window_is_ranked_above_a_single_advertisement` | rules/tcp、rules/performance |
+| TS-002（续） | 响应缺失；时间线与限制 | `an_http_request_without_a_response_selects_hyp_http_001`、`an_unmatched_response_and_an_unanswered_query_end_incomplete`；`the_timeline_orders_what_the_run_saw_into_citable_event_ids`、`a_truncated_reading_degrades_the_conclusion_to_indeterminate` | L4、L2、timeline |
+| TS-003 DNS 解析异常 | Query/Response 关联 + 耗时 | `dns_normal_completes_transaction` | L4 exchange_expected |
+| TS-003（续） | NXDOMAIN；SERVFAIL | `an_authoritative_nxdomain_is_never_dressed_up_as_a_fault`、`nxdomain_is_reported_as_a_name_resolution_result_never_a_network_verdict`；`dns_resolution_failure_selects_hyp_dns_002_in_the_dns_domain` | L4、rules/dns、e2e（§14.2） |
+| TS-003（续） | 查询超时/重复查询；解析结果与后续通信关联 | `a_query_answered_long_after_the_budget_is_a_timeout`、`a_repeated_identical_query_is_one_transaction_marked_as_a_retry`；`ts_007_walks_the_whole_troubleshooting_chain_over_a_mixed_capture`（DNS+HTTP 同文件） | rules/dns、L2、e2e_scenarios |
+| TS-004 TLS 握手失败 | ClientHello/ServerHello/SNI/版本；Alert/握手中断 | `tls_handshake_completes_with_server_hello`、`a_tls_alert_stays_an_observed_record_never_a_certificate_verdict`（SNI 断言）；`tls_alert_marks_state_alerted`、`tls_handshake_failure_selects_hyp_tls_001` | L4、rules/tls、e2e（§14.3） |
+| TS-004（续） | TLS 1.3 可见性 | `tls13_encrypted_marks_visibility_limited`、`encrypted_records_hide_alerts_the_rule_cannot_see` | L4、rules/tls |
+| TS-005 HTTP 请求异常 | Request/Response 关联 + 耗时；4xx/5xx；无响应请求 | `http_normal_completed`、`a_slow_response_is_timed_as_time_to_first_byte`、`a_5xx_is_an_observed_server_answer_never_a_network_fault`（packet 与 duration 断言）；`http_server_error_selects_hyp_http_002_in_the_application_domain`、`each_error_class_is_reported_with_the_status_that_caused_it`；`an_http_request_without_a_response_selects_hyp_http_001`、`an_unpaired_response_is_reported_without_blaming_the_server` | L4、rules/http、e2e（§14.4） |
+| TS-006 网络性能异常 | 吞吐量；重传统计 | `a_healthy_throughput_is_judged_and_found_normal`、`a_direction_without_payload_has_no_throughput_to_measure`；`tcp_retransmission_is_counted_by_the_domain_sequence_anchor` | rules/performance、L4 |
+| TS-006（续） | RTT；接收窗口/零窗口；下降区间与时间线 | `samples_are_min_max_and_integer_mean`、`retransmissions_over_a_slow_path_carry_their_statistics_and_their_bounds`（max ≥ 300ms）；`a_persisting_zero_window_states_its_longest_run`、`performance_degradation_selects_hyp_tcp_003_and_leaves_the_rest_observed`；`a_stamp_inside_the_same_window_shares_the_bucket`、`the_timeline_orders_what_the_run_saw_into_citable_event_ids` | transport/rtt、rules、finding 分桶、timeline、e2e（§14.5） |
+| TS-007 综合排错 | 七段全链一次运行 | `ts_007_walks_the_whole_troubleshooting_chain_over_a_mixed_capture`（完整性/协议识别/检测/关联/假设/证据/报告逐段断言 + `assert_claims_resolve` 可回溯遍历） | e2e_scenarios |
+
+**附表：REQ-006 §12.1 十诊断场景全覆盖确认（A6.4 收口取证）**。十场景逐项给出证据测试名；诊断层落在 `tests/integration/diagnosis_expected.rs`（13 测 = 十场景 + clean 兜底 + 无模板兜底 + SERVFAIL 补充 TS-003），端到端层落在 `tests/integration/e2e_scenarios.rs` 六场景。
+
+| # | REQ-006 §12.1 场景 | 证据测试名 | 层 |
+|---|---|---|---|
+| 1 | 客户端 SYN 重传，未观察到 SYN-ACK | `tcp_connection_failure_selects_hyp_tcp_001_with_cited_support`；`a_failed_handshake_states_the_boundary_a_one_sided_capture_cannot_cross` | L4 + e2e |
+| 2 | TCP 握手完整，但 HTTP 请求没有可关联响应 | `an_http_request_without_a_response_selects_hyp_http_001` | L4 |
+| 3 | DNS 返回 NXDOMAIN | `an_authoritative_nxdomain_is_never_dressed_up_as_a_fault`；`nxdomain_is_reported_as_a_name_resolution_result_never_a_network_verdict` | L4 + e2e |
+| 4 | DNS 请求超时，但抓包仅覆盖客户端单侧 | `a_dns_timeout_on_a_one_way_capture_cannot_be_read_as_a_dead_server`；`a_one_way_capture_reports_what_it_saw_without_asserting_the_peer_silent` | L4 + e2e（§14.6） |
+| 5 | TLS Alert 导致握手失败 | `tls_handshake_failure_selects_hyp_tls_001`；`a_tls_alert_stays_an_observed_record_never_a_certificate_verdict` | L4 + e2e（§14.3） |
+| 6 | TCP 握手成功，随后出现持续重传和高时延 | `persistent_retransmissions_over_a_slow_connection_select_the_window_cause`；`retransmissions_over_a_slow_path_carry_their_statistics_and_their_bounds` | L4 + e2e（§14.5） |
+| 7 | 服务端返回 HTTP 503 | `http_server_error_selects_hyp_http_002_in_the_application_domain`；`a_5xx_is_an_observed_server_answer_never_a_network_fault` | L4 + e2e（§14.4） |
+| 8 | 抓包从 TCP 会话中途开始 | `a_capture_started_midway_reports_the_boundary_its_verdict_stops_at` | L4 |
+| 9 | 抓包文件存在截断或缺少关键报文 | `a_truncated_reading_degrades_the_conclusion_to_indeterminate` | L4 |
+| 10 | 多个不同故障假设具有相近的证据支持 | `ties_keep_their_input_order`（相近分数竞争排序确定性）；`observed_anomalies_without_a_template_stay_unexplained_not_invented`（不可区分降级 INDETERMINATE，reason `hypotheses_indistinguishable`） | L2 scoring + L4 |
+
+确认：十场景全部有证据测试名，无缺口；场景 1~7 另有端到端真样本复核（e2e 六场景 + TS-007 综合链）。
+
 ---
 
 ## 5. 需求—阶段追溯矩阵
@@ -592,6 +773,9 @@ ITE-AC-001~004 → A1；005 → A2；006 → A3；007~009 → A4；010~011 → A
 | DR-022 | A5.7/A5.8 | `ResourceBudget` 为唯一准入事实：诊断专用 `max_concurrent_diagnostics` 保留为特化上限，与全局预算取严者；Flow/Session 淘汰与 transport fold 的上限从同一预算键构造 | 两处独立上限会让"并发不破预算"的断言失去单一事实源；沿用 A3 配置取严先例（DR-016 的 configuration narrows 口径），预算键一处定义多处消费 |
 | DR-023 | A5.7 | 排队语义：超过 `max_queued_tasks` 的启动请求直接拒绝（结构化 AdmissionError），不无限排队；排队 = 等待并发空位的状态，非无界缓冲 | SD-012 §14 的排队上限若实现为无界缓冲则失去意义；拒绝时携带 code/原因可读，客户端按 retryable 决定重试 |
 | DR-024 | A5.13 | Metrics 零依赖：自建原子计数器（吞吐/峰值内存代理/取消延迟），不引第三方 metrics 库；基准 benches 只落骨架与记录法（SD-012 §15.3），PCAP-BENCH-001~010 全量跑分留 A6 | 计数器是 fetch_add/fetch_max 语义，无聚合需求时第三方库是纯开销；SD-012 §12.2 的"监控数据不无限增长/无高基数标签/不采载荷"三原则以计数器形状直接满足；取消延迟取最大观测（worst stop 是容量规划读的数） |
+| DR-025 | A6.1 | PCAP-TEST-021 落**小型** pcapng（数百包，供 ITE-PAE-002 格式验证与 manifest 校验链）；PCAP-BENCH 体量数据集由 bench 运行时参数化现场生成（`R_TSHARK_BENCH_SCALE`），不入 git | SD-014 §4.5 可重复执行 + 防 repo 膨胀；git 内样本保持校验链可核验的体量，大体量只存在于 bench 记录法的运行现场 |
+| DR-026 | A6.1 | 预期结果单一事实源：`expected/` 空目录不另造 JSON 复制；样本预期以 manifest `expected_*` 字段（`test_data.rs` 校验链核验）+ 集成测试断言承载 | SD-014 §4.2 的 expected/ 为建议结构；双事实源必然漂移，manifest 字段 + 测试断言两级已覆盖"允许差异"的表达 |
+| DR-027 | A6.2 | SD-014 §5~§12 的 81 项 ITE-XX 逐项映射**既有测试名**，给不出测试名即视为缺口补测；不重写已绿测试，不缩范围 | 映射表见 §4-A6 附表（81 项全部给出证据测试名：77 项既有映射 + 6 项补缺）；重写已绿测试只引入回归风险而无信息增益 |
 
 ---
 
