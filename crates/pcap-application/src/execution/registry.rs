@@ -32,6 +32,9 @@ pub enum TaskResult {
     /// pipelines finished, kept whole so `evidence_get` can still resolve a
     /// citation the report issued.
     Anomalies(Arc<crate::detection::DetectionOutcome>),
+    /// The diagnostic intelligence layer's outcome (PCAP-PLAN-001 A4.6),
+    /// kept whole so the report and the tool read one struct.
+    Diagnosis(Arc<crate::execution::diagnosis::DiagnosisOutcome>),
 }
 
 /// What a task produced before it stopped.

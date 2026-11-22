@@ -617,6 +617,7 @@ dependencies = [
  "pcap-domain",
  "pcap-ports",
  "serde",
+ "serde_json",
  "thiserror",
  "toml",
  "tracing",

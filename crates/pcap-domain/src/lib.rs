@@ -61,6 +61,23 @@ pub use capture::quality::{
     CaptureQualityAssessment, CaptureQualityAssessor, ObservationDirectionality,
 };
 pub use diagnosis::confidence::{ConfidenceLevel, ValidationStatus};
+pub use diagnosis::context::{
+    CaptureMetadata, DiagnosticContext, DiagnosticCoverage, DiagnosticId,
+};
+pub use diagnosis::fault_event::{
+    CorrelationMethod, EventScope, FaultDomain, FaultEvent, FaultEventDraft, FaultEventId,
+    FaultSymptomType,
+};
+pub use diagnosis::finding::{
+    CategoryBasis, DiagnosticLimitation, DiagnosticLimitationKind, EvidenceCompleteness,
+    FaultFinding, FaultFindingId, FindingAttempt, FindingType, IndeterminateReason,
+    PhenomenonTrigger, PrimaryHypothesis, Recommendation, RecommendationKind, RootCauseCategory,
+};
+pub use diagnosis::hypothesis::{
+    verdict_to_status, FaultHypothesis, GenerationMethod, HypothesisId, HypothesisStatus,
+    HypothesisTemplate, TemplateTrigger,
+};
+pub use diagnosis::result::{DiagnosisStatus, DiagnosticResult, HypothesisRankingEntry};
 pub use error::DomainError;
 pub use evidence::model::{DerivationInfo, Evidence, EvidenceLimitation, EvidenceRole};
 pub use evidence::reference::{
@@ -95,7 +112,16 @@ pub use packet::observation::{
     NetworkObservation, ObservationIssues, PacketObservation, PacketQuality, PacketTimestamp,
     TcpObservation, TlsFields, TransportObservation, UdpObservation, BASE_PROTOCOLS,
 };
+pub use report::document::{
+    AnalysisScopeStatement, AnomalySummaryRow, CaptureInformation, ChapterState,
+    EvidenceSummaryRow, ExecutiveSummary, FindingSummaryRow, HypothesisSummaryRow, KeyObservation,
+    LimitationRow, PrimaryFindingDigest, RecommendationRow, ReportChapter, ReportValidationResult,
+    TroubleshootingReport, REPORT_VERSION,
+};
 pub use report::model::ReportSection;
+pub use report::summary::{
+    CaptureAssessment, CaptureQualityGrade, DataSufficiency, SufficiencyStatement,
+};
 pub use result::model::{AnalysisResult, AnalysisScope};
 pub use result::service::{
     CategoryTotals, RankedCategory, RankedCounter, StatisticsGrouping, CAPTURED_BYTE_DEFINITION,
@@ -118,7 +144,11 @@ pub use shared::value_objects::{
 };
 pub use task::model::{TaskProgress, TaskStatus};
 pub use task::pipeline::{ArtifactKind, ArtifactLifecycle, StageKind};
-pub use timeline::event::{EventSource, TimelineEventId, TimelineScope};
+pub use timeline::event::{
+    EventGroup, EventSource, EventType, TimelineEvent, TimelineEventId, TimelineScope,
+};
+pub use timeline::model::{Timeline, TimelineId};
+pub use timeline::quality::TimelineQuality;
 pub use transport::acknowledgment::{
     AckFact, AcknowledgementObservation, AcknowledgementTracker, DUPLICATE_ACK_THRESHOLD,
 };

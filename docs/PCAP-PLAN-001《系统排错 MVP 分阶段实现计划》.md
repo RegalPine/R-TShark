@@ -71,10 +71,12 @@ Rust 源码约 16.9k 行，9 crate 全部就位，对应 SD-014 §23 的 **P0~P4
 | TCP | TCP-003~TCP-018：序列空间、重传、DupACK、乱序、零窗、WindowFull、RST、建连耗时、RTT、吞吐、半开、失败分类 | 仅 TCP-001/002 部分满足 | A1 |
 | DNS/TLS/APP | DNS-001~009、TLS-001~010、APP-001~011 请求响应关联与耗时 | A2 交付，M2 达成 | A2 |
 | PERF | PERF-001~010 重传率、RTT 分布、时延分布、吞吐下降区间 | 分布统计与 Karn RTT 由 A1 交付；PERF-001~005 谓词与三态判定由 A3 交付，因 REQ-005 §11 未给该组数值，出厂配置不写死阈值 → 默认报 insufficient data 而非"未发现"，配置注入后即生效 | A1+A3 |
-| RCA | RCA-001~014 异常归集、多协议关联、假设生成与验证、置信度、排除证据、影响范围、建议 | 异常归集/关系（§15.4 六类）与证据分级置信度已由 A3 交付为输入事实；假设生成、验证与排除证据全部未实现 | A4 |
-| EVD | EVD-004~EVD-009 证据关联、可追溯、时间线、排错报告 | A3 交付 EVD-004~006：Evidence 引用不复制整包、Finding→PacketReference 可追溯校验、按需重读报文详情、Artifact 生命周期与任务级清理；时间线与排错报告留 A4 | A3+A4 |
-| MCP | T10 anomaly_detect、T12 troubleshooting_analyze、T13 evidence_get | T10 + T13 由 A3 交付（共 11 工具）；T12 未实现 | A3+A4 |
+| RCA | RCA-001~014 异常归集、多协议关联、假设生成与验证、置信度、排除证据、影响范围、建议 | **已关闭（A4）**：异常归集/关系由 A3 交付为输入事实；A4 交付七维关联（`correlator` 8 测）、十模板假设生成与八态生命周期（`hypothesis` 6 测）、证据评估六类处理与独立性去重（`evidence` 7 测）、竞争评分与六维排序（`scoring` 8 测）、FaultFinding 七条件与五禁止推断（`finding` 11 测）；影响范围以 FaultEvent/CorrelationCluster 承载，建议按模板域映射（取证见 §4-A4） | A4 |
+| EVD | EVD-004~EVD-009 证据关联、可追溯、时间线、排错报告 | **已关闭（A3+A4）**：A3 交付 EVD-004~006（Evidence 引用不复制整包、Finding→PacketReference 可追溯校验、按需重读报文详情、Artifact 生命周期与任务级清理）；A4 交付时间线（`TimelineEngine` 六源聚合+四键排序+质量评级 8 测，诊断管线接线由 `the_timeline_orders_what_the_run_saw_into_citable_event_ids` 证明）与排错报告（ReportBuilder 12 章 + JSON/Markdown 渲染 + 12 规则校验，共 25 测） | A3+A4 |
+| MCP | T10 anomaly_detect、T12 troubleshooting_analyze、T13 evidence_get | **已关闭（A3+A4）**：T10 + T13 由 A3 交付；T12 由 A4.11 交付为 task 型（`pending_troubleshooting` 外壳 + 12 工具收敛断言 `the_twelve_contracted_tools_are_registered`），MVP 12 工具全部在线 | A3+A4 |
 | 治理 | 检测规则配置、资源预算、安全/可靠性配置、Stage 流水线、Artifact 管理 | `[detection]`（规则开关 + 阈值双轨）、`[detection.resource]`（§19.1 六键，SD-005 §21 初值已生效）与 `[artifacts]` 已由 A3 消费，A0.4 骨架转生效；Task 级资源预算与准入、安全配置、Stage 调度与执行未实现 | A5 |
+
+**A4 完成后的缺口状态**：诊断链 L1~L6（关联→假设→证据评估→竞争评分→定位→解释）、时间线与十二章报告全部关闭，**M4 判据达成**。六类场景的诊断输出含假设、反证、限制与 INDETERMINATE（`tests/integration/diagnosis_expected.rs` 10 测）；REQ-004 §7 输出七段全部有实现（DTO `TroubleshootingData` 七段 + `diagnosis_extras` 映射，REQ 派生词表见 §11.6）；REQ-004 §8.6 六项逐条通过（见 §4-A4 的 M4 取证）；任何结论可回溯 Packet 引用（`assert_every_claim_resolves` 遍历断言），证据不足即降级 INDETERMINATE 并标注原因。治理项（资源预算、准入与 Stage 调度）留 A5；TS-007 综合排错端到端场景与 REQ-006 §12.1 的多现象叠加组合（第 4/6/8 项）留 A6。
 
 **A3 完成后的缺口状态**：排错链第三环"异常"与证据基础关闭，**M3 判据达成**。REQ-004 §4 的 30 项异常类型 + CAP-001 全部有规则：24 条由固定样本在字节级链路上证明命中，7 条（TLS-004、HTTP-002、PERF-001~005）以 `GAPS` 明文声明理由并保持 insufficient data 上报，绝不以"未发现"呈现（`tests/integration/sample_anomalies.rs` 的覆盖矩阵测保证收窄可审计）。SRC/PRO/TCP/DNS/TLS/APP 保持 A1/A2 的关闭状态；RCA 剩余项（假设生成/验证/排除证据）、EVD 剩余项（时间线、报告）与 T12 留 A4；资源预算、准入与 Stage 调度留 A5。原表中"后七环全部缺失"为计划编制时基线，保留不删。
 
@@ -306,6 +308,42 @@ flowchart LR
 **交付物**：诊断引擎 + 时间线 + 报告 + 第 12 个 MVP 工具。
 **出口准则**：M4 判据达成；REQ-004 §7 输出七段全部有实现；REQ-004 §8.6 六项通过；任何结论都能回溯到 Packet 引用，否则降级为假设并标注限制。
 
+**实施状态与取证**（A4 完成，工作项逐条落地；全部由 `cargo test --workspace` 与 `sh scripts/check.sh` 一次性复跑，测试名即断言名）：
+
+| 工作项 | 落点 | 测试名 | 证据 |
+|---|---|---|---|
+| A4.1 词表与模型 | `pcap-domain::diagnosis/{fault_event,hypothesis,finding,context,result,confidence}` | `domain_symptom_and_correlation_labels_are_the_specification_names`、`the_ten_templates_are_unique_and_specification_named`、`vocabulary_labels_are_the_specification_names`、`the_context_carries_the_thirteen_context_items`、`status_labels_are_the_specification_names` | FaultDomain 8 值、HypothesisStatus 8 态、FindingType 3 值、DiagnosisStatus 6 值、RecommendationKind 7 类均逐字对齐 SD-006；无引用不可构造由 `a_fault_event_cannot_exist_without_observed_source` 卡住 |
+| A4.2 七维关联 | `pcap-application/src/diagnosis/correlator.rs` | `proximity_without_a_shared_place_records_a_hint_and_never_merges`、`a_stated_relation_of_shared_evidence_dominates_the_merge`、`the_output_order_is_the_detection_order_and_is_stable` | 时间邻近维只产线索不当因果；共享证据关系支配合并；输出顺序确定性 |
+| A4.3 十模板注册 | `pcap-infrastructure/src/diagnosis/rules.rs`（DR-020） | `the_ten_templates_are_registered_and_versioned`、`retransmissions_arm_hyp_tcp_002_not_hyp_tcp_001`、`one_way_capture_quality_arms_hyp_cap_001` | 触发映射逐模板钉死；无触发不产候选 |
+| A4.4 证据评估 | `pcap-application/src/diagnosis/evidence.rs` | `a_supported_candidate_maps_its_frames_to_issued_ids`、`two_findings_on_one_frame_stay_one_independent_observation`、`missing_kinds_are_recorded_never_countered`、`a_counter_record_without_a_traceable_id_stays_an_open_question` | 支持证据经 citations 解析为 `evd-` id；同帧不重复计权；缺失不作反证；回溯不到的反证计数不静默 |
+| A4.5 竞争评分 | `pcap-infrastructure/src/diagnosis/scoring.rs`（DR-020） | `the_weight_table_is_the_specification_table`、`one_independence_group_is_weighed_once_at_its_strongest`、`neutral_evidence_is_kept_but_weighs_nothing`、`the_rank_orders_by_the_six_dimensions`、`ties_keep_their_input_order`、`configuration_narrows_but_never_widens_the_bounds` | STRONG=3/MODERATE=2/WEAK=1 × relevance；排序禁止仅按 net_score；并列全保留；配置只能收紧 |
+| A4.6 Resolver | `pcap-application/src/diagnosis/service.rs`（`form_findings`）+ `pcap-domain::diagnosis/finding.rs` | `a_direct_complete_supported_attempt_confirms_within_capture`、`the_five_prohibited_direct_inferences_are_rejected`、`every_unmet_condition_yields_an_indeterminate_finding`、`limitations_and_recommendations_refuse_empty_content` | try_form 七条件构造期校验；R-08：`anomalies_without_decidable_evidence_stay_indeterminate`、`a_missing_candidate_or_below_threshold_hypothesis_stays_indeterminate` |
+| A4.7 Timeline | `pcap-infrastructure/src/diagnosis/timeline.rs` + `pcap-domain::timeline` | `the_four_keys_order_the_facts`、`equal_time_and_frame_break_by_source_priority`、`untimed_conclusions_come_after_the_timed_facts`、`precision_is_kept_not_raised`、`the_bound_truncates_and_states_the_drop`、`an_empty_timeline_is_stated_unreliable` | 排序四键；原始时间戳保留；超限截断计数；质量评级与置信度不混用；诊断管线接线由 `the_timeline_orders_what_the_run_saw_into_citable_event_ids` 证明 |
+| A4.8 报告构建 | `pcap-application/src/report/builder.rs` + `pcap-domain::report/{document,summary}` | `the_builder_fills_all_twelve_chapters_from_the_runs`、`without_a_diagnosis_the_conclusion_chapters_state_why`、`the_twelve_chapters_are_always_present_in_order`、`bounds_limit_what_the_chapters_list_and_say_so` | 12 章齐备；输入失败章节显式 unavailable；limitations 先于 recommendations；`[report]` 上限键消费 |
+| A4.9 渲染与校验 | `pcap-infrastructure/src/report/{json,markdown,validation}.rs` | `the_sixteen_top_level_fields_render_in_order`、`all_twelve_chapters_render_in_order`、`unavailable_chapters_state_their_reason_inline`、`a_complete_report_passes_all_twelve_rules`、`the_byte_ceiling_refuses_and_says_so` | JSON §12 七约束；Markdown 模板直译不引第三方库；校验 12 规则正反例；字节上限拒绝并陈述 |
+| A4.10 数据充分性 | `pcap-domain::report/summary.rs` | `the_six_statements_render_whether_or_not_they_apply`、`a_grade_is_not_a_confidence`、`grades_follow_the_factors_not_the_packet_count` | 六项充分性表达；质量档≠置信 |
+| A4.11 第 12 工具 | `pcap-contracts/src/diagnosis.rs`、`pcap-mcp/src/{dto,mapper,tools}`、`pcap-application/src/services/task.rs`、`pcap-mcp-server/src/composition.rs` | `the_twelve_contracted_tools_are_registered`、`a_pending_troubleshooting_reports_nothing_as_null_not_as_empty`、`a_troubleshooting_request_carries_only_the_documented_narrowing`、`a_diagnosis_page_extras_carry_the_run_level_facts`、`req_fault_domains_map_every_sd_value_once`、`req_finding_statuses_map_the_three_finding_types`、`req_recommendation_kinds_map_every_sd_kind_once` | task 型形状照 anomaly_detect；pending 空段=null 非 empty（读 result 才有数据）；REQ 派生映射逐值对齐（§11.6）；`[diagnostic]` 五键经 `diagnostic_limits` 进装配，`max_concurrent_diagnostics` 进 start_diagnosis 准入 |
+| A4.12 场景测试 | `tests/integration/diagnosis_expected.rs` + `crates/pcap-mcp-server/tests/diagnosis_expected.rs` | 见下方 M4 取证 | 六场景 + INDETERMINATE 专项 + 可回溯遍历断言 |
+
+**M4 判据取证**（"6 类端到端场景的诊断输出含假设、反证、限制与 INDETERMINATE"；六场景以事实构造驱动同一条 L1~L6 管线，与 A3 集成测试同模式）：
+
+| 场景 | 测试 | 假设 | 反证与证据 | 限制/结论 |
+|---|---|---|---|---|
+| TCP 连接失败 | `tcp_connection_failure_selects_hyp_tcp_001_with_cited_support` | HYP-TCP-001 SELECTED | `supporting_evidence` 非空且全部经 citations 解析 | FAULT_IDENTIFIED / NETWORK_PATH / 建议指向路径验证 |
+| DNS 解析失败 | `dns_resolution_failure_selects_hyp_dns_002_in_the_dns_domain` | HYP-DNS-002 SELECTED | SERVFAIL/REFUSED 双应答证据 | FAULT_IDENTIFIED / DNS 域 |
+| TLS 握手失败 | `tls_handshake_failure_selects_hyp_tls_001` | HYP-TLS-001 SELECTED | alert 级别与描述证据 | TLS_SECURITY 域 |
+| HTTP 服务异常 | `http_server_error_selects_hyp_http_002_in_the_application_domain` | HYP-HTTP-002 SELECTED | 5xx 应答证据 | APPLICATION 域 |
+| 性能异常 | `performance_degradation_selects_hyp_tcp_003_and_leaves_the_rest_observed` | HYP-TCP-003 SELECTED；无模板观测不造假设 | 零窗证据 | hypotheses 全部有模板归属（`no hypothesis is manufactured`） |
+| 捕获质量受限 | `a_truncated_reading_degrades_the_conclusion_to_indeterminate` | HYP-CAP-001 质询证据本身 | CaptureIncomplete finding 证实 | INDETERMINATE + 原因 + UNIDIRECTIONAL_ONLY/PACKET_TRUNCATION 限制 |
+| INDETERMINATE 专项 | `a_clean_capture_claims_nothing_and_says_so` | 无假设武装 | — | NO_ANOMALY_OBSERVED（无观察 ≠ "网络正常"） |
+| INDETERMINATE 专项 | `observed_anomalies_without_a_template_stay_unexplained_not_invented` | 无假设武装 | — | INDETERMINATE + `hypotheses_indistinguishable`（R-08） |
+
+REQ-004 §7 输出七段逐条取证：anomalies/hypotheses/findings/timeline/evidence_refs/recommendations/limitations 七段在 DTO `TroubleshootingData` 全部存在（`TaskResultData` 七可选段 + `diagnosis_extras` 映射，任务完成页由 `task_page` 的 Diagnosis 分支填充；pending 页以 null 呈现并由 `a_pending_troubleshooting_reports_nothing_as_null_not_as_empty` 卡住"null 不是 empty"）。timeline 段引用 `DiagnosisOutcome.timeline_refs`，由管线内 `TimelineEngine` 五源聚合产出（快照不携带报文流，报文源为空，质量评级如实反映；批次 3 引擎 8 测 + 管线接线测试已证）。
+
+REQ-004 §8.6 六项逐条：① 异常清单 → `DetectionOutcome` 七段之 anomalies + `anomalies_of` 提取器（A3 交付）；② 故障假设 → A4.3/A4.5（十模板 + 竞争排序）；③ 关联证据和反证 → A4.4（`supporting_evidence`/`contradicting_evidence` 双列表 + 中性证据保留）；④ 故障时间线 → A4.7（引擎 + 管线接线）；⑤ 结构化排错报告 → A4.8/A4.9（12 章模型 + JSON/Markdown 渲染 + 校验）；⑥ 明确报告无法确认的事项 → R-08 强制路径（INDETERMINATE 九类原因 + 六项数据充分性表达 + limitations 结构化，`capture_limitations_are_structured_and_read_into_the_reason`）。
+
+REQ-006 §12.1 十个必测场景落位：①SYN 重传未答→`tcp_connection_failure…`；②HTTP 无响应→`an_http_request_without_a_response_selects_hyp_http_001`；③NXDOMAIN→`an_authoritative_nxdomain_is_never_dressed_up_as_a_fault`（权威否定是协议事实，不造故障假设）；④DNS 超时单侧→机制已证（`UnidirectionalCapture` 原因映射 + `capture_limitations_are_structured_and_read_into_the_reason`），DNS 单侧组合样本留 A6；⑤TLS Alert→`tls_handshake_failure…`；⑥握手成功+重传+高时延→`performance_degradation…`（零窗+高时延），重传叠加组合留 A6；⑦HTTP 503→`http_server_error…`；⑧会话中途开始→`CaptureStartedAfterFault` 原因词表就位，样本留 A6；⑨截断→`a_truncated_reading…`；⑩多假设相近证据→`observed_anomalies_without_a_template_stay_unexplained_not_invented` + `scoring::ties_keep_their_input_order`。可回溯性：`assert_every_claim_resolves` 对每个 scenario 遍历 findings/hypotheses 的全部 EvidenceId 断言 citation 索引可解析。SD-014 §9/§10.3/§11 的防错误根因、报告禁忌与建议空声明等纯端到端全量项按 §4-A6 计划收口，不缩范围。
+
 ---
 
 ### A5 编排、任务生命周期、资源与安全
@@ -416,7 +454,7 @@ REQ-004 §4 的 30 项异常类型中 28 项有同名规则，`TCP_CONNECTION_TI
 |---|---|---|
 | T01 capture_get_info / T02 packet_list / T03 packet_get_detail / T04 packet_search / T05 traffic_get_statistics / T06 flow_analyze / T07 session_analyze / T08 task_get_status / T09 task_cancel | 已存在 | A1/A2 输出扩展，A5.11 契约加固 |
 | T10 anomaly_detect | 已存在（A3.12：task 型，返回 task_id + anomalies/summary/coverage/limitations） | A3.12 |
-| T12 troubleshooting_analyze | 缺失 | A4.11 |
+| T12 troubleshooting_analyze | 已存在（A4.11：task 型，返回 task_id + status；结果七段 anomalies/hypotheses/findings/timeline/evidence_refs/recommendations/limitations 经任务结果分页读取，pending 页以 null 呈现） | A4.11 |
 | T13 evidence_get | 已存在（A3.12：同步按需读，重读报文详情并保持可追溯） | A3.12 |
 | T11 protocol_analyze / T14 timeline_get / T15 troubleshooting_report_get | 二期 | §7 |
 
@@ -439,7 +477,8 @@ ITE-AC-001~004 → A1；005 → A2；006 → A3；007~009 → A4；010~011 → A
 | `[security.filesystem]` / `[security.process]` | 工作区隔离、输入/输出目录限制、显式 tshark 路径、不继承环境、插件裁剪、进程超时 | SD-013 §15.1 | A5.9（A0.4 已预留骨架） |
 | `[reliability]` | `cleanup_temp_files`、`terminate_orphan_processes`、`preserve_partial_results` | SD-013 §15.1 | A5.10（A0.4 已预留骨架） |
 | `[artifacts]` | `root`、`isolate_per_task`、`max_task_disk_bytes`、`cleanup_on_completion` | SD-011 §9.4（规范无 TOML 表，键名为工程自定义，见 §11.6 D-03） | A3.11（A0.4 已预留骨架） |
-| `[report]` | 章节开关、输出格式（json/markdown）、大小上限与截断提示 | SD-007 §16、REQ-007 §12 | A4.9（A0.4 已预留骨架，7 个预算键） |
+| `[diagnostic]` | `max_hypotheses`、`max_evidence_per_hypothesis`、`max_timeline_events`、`max_diagnostic_duration_seconds`、`max_concurrent_diagnostics` | SD-006 §16.2 | A4 已消费（A0.4 预留骨架转生效）：前四键经 `DiagnosticLimits::spec()` 进诊断管线（候选截断/证据上限/时间线截断），`max_concurrent_diagnostics` 由 A4.11 的 `start_diagnosis` 准入消费（与 TaskRegistry 全局上限取严者） |
+| `[report]` | 章节开关、输出格式（json/markdown）、大小上限与截断提示 | SD-007 §16、REQ-007 §12 | A4.9 已消费（A0.4 预留骨架转生效）：7 个预算键（`max_timeline_events`/`max_observations`/`max_anomalies`/`max_findings`/`max_evidence_references`/`max_markdown_bytes`/`max_json_bytes`）进 ReportBuilder 截断（超限陈述丢弃）与渲染器字节上限（拒绝并说明） |
 
 约束：安全配置不得由 MCP Tool 参数覆盖（SD-013 §15.2）；阈值一律可配置，禁止写死在领域模型（SD-001 §13.3）；配置数值须在实测后校准并记录于 `PCAP-TECH-004` 对应测试规范。
 
@@ -519,6 +558,9 @@ ITE-AC-001~004 → A1；005 → A2；006 → A3；007~009 → A4；010~011 → A
 | DR-015 | A3.2/A3.8b | CAP-001 纳入本阶段并冻结范围，规则总数由 SD-005 明定的 30 条增至 **31 条**（TCP9 + DNS6 + TLS4 + HTTP6 + PERF5 + CAP1） | SD-005 §5 命名规范已预留 `PCAP-RULE-CAP-*` 位；SD-006 §6 的 HYP-CAP-001 与 REQ-004 §7.6/EVD-006 要求把"捕获限制"作为可检测事实输出给 A4，缺该规则则 A4 假设模板无唯一来源、覆盖率报告无法区分"未发现"与"输入不足"；已由 PCAP-TEST-027/031/032/053 四个样本在字节级链路上证明命中，不属仅计数的填充规则 |
 | DR-016 | A3.3/A3.9 | SD-005 §19.1 的六个资源上界由 `pcap-domain::DetectionResourcePolicy` 承载（无 serde 无 tokio，边界计算为四个纯函数加 `validate`），`pcap-infrastructure::rule_registry` 的 `resource_of` 从 `[detection.resource]` 解析并对零值报 `ZeroResourceBound`，`pcap-application::execution::detection` 四点强制（待收集 Finding / 每 Finding 证据 / 每对象列出 / 关联候选），越界一律以计数写进 `limitations`；规则并发用 `std::thread::scope` 按 `max_concurrent_rules` 分块并把结果写回各自槽位；配置快照 `ConfigurationSnapshot` 进入 `DetectionOutcome` 与 `anomaly_detect` 响应；§21 公布的五个初值转为生效配置 | C-02 与 DR-014 的分层要求：domain 只算边界不读配置，infra 已持有 TOML 形状，application 是唯一有状态执行点——SD-005 §20.1 建议的 `rule_executor`/`resource_manager` 职责在本仓由编排层承担而不新增模块或 crate。边界只限制"列出什么"、不改变"判定什么"：覆盖率行仍为 `detected`，否则 §19.3 的背压会变成 §18.2 禁止的部分伪装成全部；分块写回槽位使并发输出与串行逐字节相等，§23.14 的并发因此不以 §23.17 的确定性为代价（集成侧以 fingerprint 全等卡住）。`maximum_execution_duration_ms` 保持注释是因为 §21 未公布该初值，且读时钟会使 `analyse_anomalies` 不再是纯函数、扰动 34 样本确定性基线；A5.7 预算准入与实测校准一并开启 |
 | DR-017 | A3.9/A3.11/A3.12 | §16.5 反向证据的实现位置：模型（四类 impact + 可选 locator + 运行期签发的 `evidence_id`）落 `pcap-domain::anomaly::counter_evidence`，触发点由各规则谓词在命中时挂上，折叠/因子折算/生命周期与 id 签发落 `pcap-application`，MCP 仅渲染；`duplicate_mirror_capture` 与 `answered_on_other_path` 本阶段**不接触发点**，按 §11.6 登记为 G-02 而不以启发式命中 | 沿用 DR-014 分层：domain 不读配置也不签发 id——id 需在全部规则发言后按 locator first-appearance 编号，才能既满足 §19.2 可重放、又与支持证据共享同一 `evd-`（同一报文不二次编号）；谓词保持纯函数使正/负单测不需 async runtime。两类 impact 缺触发点是事实约束而非取舍：前者需报文所属采集接口（`pcap-adapter-tshark/src/mapping.rs` 明写所请求列不含 interface id、观察层因此陈述未知而非臆造，全部构造点 `interface_id: None`），后者需跨 exchange 的关联视图（`RuleInput` 一次只借一个 flow / exchange / capture 事实）；计划 Assumptions 禁止为 A3 新增引擎解码字段，臆造命中会产出假反向证据并污染 §16.5 要求的审计链。模型、`weakens()`/`resolves_the_standing()` 映射、契约与渲染均已就位，A5.1 Stage 契约补上接口列或跨对象关联后仅需规则侧接线，不再改动领域与契约形状 |
+| DR-018 | A4.1/A4.11 | 诊断词表以 SD-006/SD-007 原文为权威单套：`pcap-domain` 落 FaultDomain 8 值、HypothesisStatus 8 态、FindingType 3 值、ConfidenceLevel 4 档、DiagnosisStatus 6 值、RecommendationKind 7 类；REQ-006/REQ-007 的差异值（FIREWALL/LOAD_BALANCER 域、REQ 五态 FindingStatus、9 类建议）只在 `pcap-contracts` DTO 以派生字段兼容输出 | 两张规范词表不一致且均未被宣布作废；domain 只能有一套词表（否则比较与排序失锚），而 REQ 值只出现在 MCP 呈现层（REQ-004 §5 是工具契约的验收口径）；映射函数 `requirement_fault_domain`/`requirement_finding_status`/`requirement_recommendation_kind` 逐值登记于 §11.6，测试 `req_*_map_every_sd_value_once` 卡住映射完整性 |
+| DR-019 | A4.1/A4.4 | A0 骨架的 `ValidationStatus`（5 态）保留并重定位为「证据聚合对单条假设的裁决」（Evidence Verdict）；假设生命周期另立 `HypothesisStatus` 8 态（SD-006 §4.4）；`ConfidenceLevel` 增第四档 `Unassessable`（SD-006 §9.1），仅当证据不可评价（Unverifiable）时直给，不参与 Ord 分数带，`verdict_to_status` 承担两词表桥接 | A0 骨架以 REQ-002 §3.3 命名的 5 态与 SD-006 §4.4 的 8 态生命周期不是同一概念：前者评证据、后者评假设进度，合并任一方都会丢转换语义；测试 `unassessable_never_enters_the_score_band_mapping` 与 `transitions_allow_reevaluation_but_not_resurrection` 分别卡住两词表 |
+| DR-020 | A4.3/A4.5/A4.7 | 假设模板注册（`BuiltinHypothesisRules`）与评分策略（`WeightedScoringPolicy`）与时间线排序引擎（`TimelineEngine`）落 `pcap-infrastructure::diagnosis`，通过 ports trait 注入 application 的 `DiagnosticService`；domain 保持纯模型（模板静态定义在 domain，触发映射与排序四键在 infrastructure） | 沿用 DR-014 分层：规则/策略是可配置的外部输入而非领域不变式，application 编排、infrastructure 注册的模式与 A3 规则注册表一致；`configuration_narrows_but_never_widens_the_bounds` 卡住配置只能收紧 |
 
 ---
 
@@ -629,6 +671,17 @@ ITE-AC-001~004 → A1；005 → A2；006 → A3；007~009 → A4；010~011 → A
 | G-01 | 无法判断 HTTP 响应消息是否*结束*：`PCAP-RULE-HTTP-002` 只在引擎自报失败类型（`ResponseIncomplete` / `ConnectionReset` / `ProtocolMalformed`）时命中，无失败类型的 clean 场景对该规则报 insufficient data 而非 judged clean | SD-005 §10.2 要求判断响应是否结束，观察层字段只记录响应开始标志（`http.response.code`）而无结束标志 | 保持 insufficient / 不可判定（`anomaly_expected.rs` 的 `UNJUDGEABLE_ON_CLEAN`）；A5.1 若由 Stage 契约引入消息边界事实再接线；`sample_anomalies.rs` 覆盖矩阵与 `a_gap_is_never_presented_as_normality` 保证其不被读成正常（§18.2） |
 | G-02 | `duplicate_mirror_capture` 与 `answered_on_other_path` 两类反向证据无规则触发点（模型、`weakens()` 映射、契约与 MCP 渲染均已实现并通过单测） | 前者需报文所属采集接口（`pcap-adapter-tshark/src/mapping.rs` 明写请求列不含 interface id，全部构造点 `interface_id: None`）；后者需跨 exchange 关联视图，而 `RuleInput` 是单对象输入 | 不以启发式冒充命中（会伪造 §16.5 的审计语义）；待 A5.1 补接口列或跨对象关联后由规则侧接线，见 DR-017 |
 | G-03 | SD-005 §22.5 ADE-HTTP-008（Pipelining）无专用样本与断言 | 该测试项判的是请求-响应*配对轴*：HTTP 规则每次只消费一个已配好的 `HttpExchange`（DR-012/DR-013 把配对交给引擎 dissect 与 A2 FIFO），检测层无法在此轴上构造正/负例；A2 侧现仅有 keep-alive 两用例（`exchange_expected::http_keepalive_produces_two_exchanges`），无 pipelining 顺序样本 | 不新增规则也不伪造样本；随 A6 样本工程补 pipeline 场景（断言落 `exchange_expected`，L3 复用 HTTP-001/003 既有谓词，无需新代码），并在 `sample_anomalies.rs` 覆盖矩阵登记 |
+
+A4 登记的词表差异（DR-018）：REQ-006/REQ-007 与 SD-006/SD-007 的诊断词表在六个维度不一致，`pcap-domain` 以 SD 原文为唯一权威（DR-018），REQ 差异值只在 `pcap-contracts` DTO 以派生字段兼容输出。映射表（落点 `pcap-mcp/src/mapper/mod.rs`，完整性由 `req_fault_domains_map_every_sd_value_once`、`req_finding_statuses_map_the_three_finding_types`、`req_recommendation_kinds_map_every_sd_kind_once` 卡住）：
+
+| 维度 | SD 权威词表 | REQ 词表差异 | 映射（SD → REQ） |
+|---|---|---|---|
+| FaultDomain | 8 值：CLIENT/NETWORK_PATH/DNS/TLS_SECURITY/SERVER/APPLICATION/CAPTURE_QUALITY/UNKNOWN | 9 值：多 FIREWALL、LOAD_BALANCER；无 TLS_SECURITY/CAPTURE_QUALITY | `requirement_fault_domain`：NetworkPath→NETWORK、TlsSecurity→TLS_INFRASTRUCTURE、CaptureQuality→UNKNOWN，其余恒等；FIREWALL/LOAD_BALANCER 为 REQ 独有，SD 不产 |
+| FindingStatus | FindingType 3 值：CONFIRMED_WITHIN_CAPTURE/STRONGLY_SUPPORTED/INDETERMINATE | 五态：CONFIRMED/PROBABLE/POSSIBLE/INDETERMINATE/REJECTED | `requirement_finding_status`：ConfirmedWithinCapture→CONFIRMED、StronglySupported→PROBABLE、Indeterminate→INDETERMINATE；REJECTED 由被否决假设派生；POSSIBLE 为 REQ 独有，SD 不产 |
+| overall_status | DiagnosisStatus 6 值（SD-006 §13） | REQ 顶层 `requirement_status` | `diagnosis_extras`：primary_finding 存在时按 FindingType 映射；无 finding 时有 REJECTED 假设→REJECTED，否则 INDETERMINATE（两套词表分层诚实作答） |
+| ConfidenceLevel | 4 档：low/medium/high/unassessable | 5 档 | DTO 只透传 SD 四档；REQ 第五档无 SD 来源不产 |
+| RecommendationKind | 7 类：FURTHER_INVESTIGATION/VERIFY_ENDPOINT/VERIFY_NETWORK_PATH/VERIFY_DNS/VERIFY_TLS_CONFIGURATION/VERIFY_APPLICATION/IMPROVE_CAPTURE | 9 类：多 VERIFY_SERVER、VERIFY_FIREWALL | `requirement_recommendation_kind`：FurtherInvestigation→COLLECT_MORE_EVIDENCE、VerifyEndpoint→VERIFY_CLIENT、VerifyNetworkPath→VERIFY_NETWORK、VerifyTlsConfiguration→VERIFY_TLS，其余恒等；VERIFY_SERVER/VERIFY_FIREWALL 为 REQ 独有，SD 不产 |
+| 建议生成 | 模板 fault_domain → 验证方向（管线 L6） | REQ 建议必须可执行 | `recommendations_of`：NetworkPath→VerifyNetworkPath、Dns→VerifyDns、TlsSecurity→VerifyTlsConfiguration、Application→VerifyApplication、Client/Server→VerifyEndpoint、CaptureQuality→ImproveCapture、Unknown→FurtherInvestigation；建议挂支持证据（空证据不产建议） |
 
 ### 11.7 A1 开工输入
 

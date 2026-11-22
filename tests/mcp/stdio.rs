@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// The tool names the phase-one contract fixes, in no particular order.
-const TOOLS: [&str; 11] = [
+const TOOLS: [&str; 12] = [
     "capture_get_info",
     "packet_list",
     "packet_get_detail",
@@ -21,6 +21,7 @@ const TOOLS: [&str; 11] = [
     "flow_analyze",
     "session_analyze",
     "anomaly_detect",
+    "troubleshooting_analyze",
     "evidence_get",
     "task_get_status",
     "task_cancel",

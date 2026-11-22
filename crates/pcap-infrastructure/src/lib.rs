@@ -11,7 +11,9 @@
 //! re-checkable ([`detection`], PCAP-SD-005 §5, PCAP-SD-011 §5).
 pub mod configuration;
 pub mod detection;
+pub mod diagnosis;
 pub mod flow_registry;
+pub mod report;
 
 use serde::Deserialize;
 use std::{collections::HashMap, path::PathBuf, time::Duration};
@@ -21,6 +23,8 @@ pub use detection::{
     EffectiveSetting, FindingIndex, MemoryArtifactStore, MemoryEvidenceRepository, RegistryError,
     RuleRegistry, RuleSet, BUILTIN_RULE_COUNT, DEFAULT_RULE_SET_VERSION,
 };
+pub use diagnosis::{BuiltinHypothesisRules, WeightedScoringPolicy};
+pub use report::{validate_report, JsonRenderer, MarkdownRenderer};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -36,6 +40,7 @@ pub struct AppConfig {
     pub reliability: ReliabilityConfig,
     pub artifacts: ArtifactsConfig,
     pub report: ReportConfig,
+    pub diagnostic: DiagnosticConfig,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
@@ -274,6 +279,19 @@ pub struct ReportConfig {
     pub max_markdown_bytes: u64,
     pub max_json_bytes: u64,
 }
+
+/// Diagnostic engine bounds of PCAP-SD-006 §16.2, read by A4 (SD-006 §16.2's
+/// five keys). `max_concurrent_diagnostics` is consumed by A4.11's task
+/// admission, together with the global task cap (the stricter wins).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct DiagnosticConfig {
+    pub max_hypotheses: u64,
+    pub max_evidence_per_hypothesis: u64,
+    pub max_timeline_events: u64,
+    pub max_diagnostic_duration_seconds: u64,
+    pub max_concurrent_diagnostics: u64,
+}
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
@@ -453,6 +471,19 @@ impl Default for ReportConfig {
     }
 }
 
+impl Default for DiagnosticConfig {
+    fn default() -> Self {
+        // PCAP-SD-006 §16.2's five bounds.
+        Self {
+            max_hypotheses: 100,
+            max_evidence_per_hypothesis: 100,
+            max_timeline_events: 10_000,
+            max_diagnostic_duration_seconds: 300,
+            max_concurrent_diagnostics: 2,
+        }
+    }
+}
+
 impl AppConfig {
     /// Reads the effective configuration using the environment layer only.
     ///
@@ -563,6 +594,14 @@ impl AppConfig {
             || self.report.max_json_bytes == 0
         {
             return Err("report budgets must be greater than zero".into());
+        }
+        if self.diagnostic.max_hypotheses == 0
+            || self.diagnostic.max_evidence_per_hypothesis == 0
+            || self.diagnostic.max_timeline_events == 0
+            || self.diagnostic.max_diagnostic_duration_seconds == 0
+            || self.diagnostic.max_concurrent_diagnostics == 0
+        {
+            return Err("diagnostic bounds must be greater than zero".into());
         }
         if self.security.process.process_timeout_seconds == 0 {
             return Err(
@@ -754,6 +793,12 @@ mod tests {
         assert_eq!(config.report.max_findings, 100);
         assert_eq!(config.report.max_markdown_bytes, 2 * 1024 * 1024);
         assert_eq!(config.report.max_json_bytes, 4 * 1024 * 1024);
+        // PCAP-SD-006 §16.2's five diagnostic bounds.
+        assert_eq!(config.diagnostic.max_hypotheses, 100);
+        assert_eq!(config.diagnostic.max_evidence_per_hypothesis, 100);
+        assert_eq!(config.diagnostic.max_timeline_events, 10_000);
+        assert_eq!(config.diagnostic.max_diagnostic_duration_seconds, 300);
+        assert_eq!(config.diagnostic.max_concurrent_diagnostics, 2);
     }
 
     #[test]
@@ -786,6 +831,13 @@ mod tests {
         let mut homeless = base();
         homeless.artifacts.root = PathBuf::new();
         assert!(homeless.validate().is_err(), "artifacts need a root");
+
+        let mut unbounded = base();
+        unbounded.diagnostic.max_concurrent_diagnostics = 0;
+        assert!(
+            unbounded.validate().is_err(),
+            "a zero diagnostic bound admits nothing"
+        );
 
         let mut misnamed = base();
         misnamed.detection.rules.insert(

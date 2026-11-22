@@ -27,6 +27,9 @@ pub(super) const fn representative_score(level: ConfidenceLevel) -> f64 {
         ConfidenceLevel::Low => 0.2,
         ConfidenceLevel::Medium => 0.55,
         ConfidenceLevel::High => 0.85,
+        // A band-less verdict contributes no confidence credit at all
+        // (PCAP-SD-006 §9.1; PCAP-PLAN-001 DR-019).
+        ConfidenceLevel::Unassessable => 0.0,
     }
 }
 

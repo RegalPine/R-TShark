@@ -7,13 +7,14 @@
 use crate::dto::{
     AnomalyRelationRow, AnomalyRow, CaptureInfoData, CaptureQualityRow, CategoryRow, ComponentRow,
     ConfidenceRow, CountRow, CounterEvidenceRow, Coverage, Definitions, DerivationRow,
-    DetectionCoverageData, DetectionSettingsData, DetectionSummaryData, DnsExchangeRow,
-    EvidenceData, EvidenceReferenceRow, EvidenceRow, FindingRow, FlowData, FlowRow,
-    HttpExchangeRow, PacketDetailData, PacketPageData, PacketRow, Pagination, ProtocolFieldRow,
-    ProtocolLayerRow, ProvenanceRow, RelatedAnomalyRow, RuleCoverageRow, ScopeRow,
-    SessionBreakdownRow, SessionData, SessionRow, StatisticsData, TaskAcceptedData,
-    TaskProgressRow, TaskResultData, TaskStatusData, TimeWindowRow, TlsExchangeRow, Totals,
-    TraceabilityRow, UdpSummaryRow,
+    DetectionCoverageData, DetectionSettingsData, DetectionSummaryData, DiagnosisEvidenceRow,
+    DiagnosticFindingRow, DnsExchangeRow, EvidenceData, EvidenceReferenceRow, EvidenceRow,
+    FindingRow, FlowData, FlowRow, HttpExchangeRow, HypothesisRow, PacketDetailData,
+    PacketPageData, PacketRow, Pagination, ProtocolFieldRow, ProtocolLayerRow, ProvenanceRow,
+    RecommendationRow, RelatedAnomalyRow, RuleCoverageRow, ScopeRow, SessionBreakdownRow,
+    SessionData, SessionRow, StatisticsData, TaskAcceptedData, TaskProgressRow, TaskResultData,
+    TaskStatusData, TimeWindowRow, TimelineEventRefRow, TlsExchangeRow, Totals, TraceabilityRow,
+    UdpSummaryRow,
 };
 use pcap_application::{
     CaptureFacts, FlowAnalysis, PacketPage, SessionAnalysis, TaskReport, TaskResult,
@@ -471,6 +472,7 @@ pub fn kind_of(report: &TaskReport) -> &'static str {
         Some(pcap_application::TaskResult::Flows(_)) => "flows",
         Some(pcap_application::TaskResult::Sessions(_)) => "sessions",
         Some(pcap_application::TaskResult::Anomalies(_)) => "anomalies",
+        Some(pcap_application::TaskResult::Diagnosis(_)) => "diagnosis",
         None => "unknown",
     }
 }
@@ -509,6 +511,9 @@ fn completeness_of(report: &TaskReport) -> pcap_domain::Completeness {
         Some(pcap_application::TaskResult::Flows(analysis)) => analysis.result.completeness,
         Some(pcap_application::TaskResult::Sessions(analysis)) => analysis.result.completeness,
         Some(pcap_application::TaskResult::Anomalies(outcome)) => outcome.result.completeness,
+        Some(pcap_application::TaskResult::Diagnosis(outcome)) => {
+            outcome.context.capture_metadata.completeness
+        }
         None if report.is_active() => Completeness::Unknown,
         None => Completeness::Partial,
     }
@@ -558,6 +563,23 @@ pub fn task_page(report: &TaskReport, offset: u64, limit: u64) -> TaskResultData
                 detection_extras(outcome, &page),
             )
         }
+        Some(TaskResult::Diagnosis(outcome)) => {
+            let findings = &outcome.result.fault_findings;
+            let end = offset.saturating_add(limit).min(findings.len());
+            let slice: Vec<pcap_domain::FaultFinding> =
+                findings.get(offset..end).unwrap_or(&[]).to_vec();
+            let has_more = end < findings.len();
+            (
+                "diagnosis",
+                slice
+                    .iter()
+                    .map(diagnostic_finding_row)
+                    .map(|row| serde_json::to_value(row).unwrap_or(Value::Null))
+                    .collect(),
+                has_more,
+                diagnosis_extras(outcome, &slice),
+            )
+        }
         // A task that produced nothing answers with an empty page and the state
         // that explains it, rather than pretending rows are simply not there yet.
         None => ("none", Vec::new(), false, ReportExtras::default()),
@@ -583,11 +605,254 @@ pub fn task_page(report: &TaskReport, offset: u64, limit: u64) -> TaskResultData
         relations: extras.relations,
         findings: extras.findings,
         limitations: extras.limitations,
+        hypotheses: extras.hypotheses,
+        timeline: extras.timeline,
+        evidence_refs: extras.evidence_refs,
+        recommendations: extras.recommendations,
+        overall_status: extras.overall_status,
+        requirement_status: extras.requirement_status,
+        requirement_fault_domain: extras.requirement_fault_domain,
+    }
+}
+
+// The REQ-006 presentation mappings (PCAP-PLAN-001 §11.6). The SD vocabulary
+// is authoritative (DR-018); these are pure presentation functions, stated
+// once so a REQ-speaking client can never receive an unmapped name.
+
+/// The REQ-006 §3.1.2 name of a fault domain. `FIREWALL` and `LOAD_BALANCER`
+/// are REQ-only and have no mapping: the SD never produces them.
+pub fn requirement_fault_domain(domain: pcap_domain::FaultDomain) -> &'static str {
+    use pcap_domain::FaultDomain;
+    match domain {
+        FaultDomain::Client => "CLIENT",
+        FaultDomain::NetworkPath => "NETWORK",
+        FaultDomain::Dns => "DNS",
+        FaultDomain::TlsSecurity => "TLS_INFRASTRUCTURE",
+        FaultDomain::Server => "SERVER",
+        FaultDomain::Application => "APPLICATION",
+        // The REQ vocabulary has no capture-quality domain; the honest name
+        // for "the capture itself is the suspect" is UNKNOWN there.
+        FaultDomain::CaptureQuality => "UNKNOWN",
+        FaultDomain::Unknown => "UNKNOWN",
+    }
+}
+
+/// The REQ-006 §9.2 status of a finding type. `POSSIBLE` and `REJECTED` have
+/// no finding-type producer; REJECTED arrives only from a rejected primary
+/// hypothesis, which [`diagnosis_extras`] handles.
+pub fn requirement_finding_status(finding_type: pcap_domain::FindingType) -> &'static str {
+    use pcap_domain::FindingType;
+    match finding_type {
+        FindingType::ConfirmedWithinCapture => "CONFIRMED",
+        FindingType::StronglySupported => "PROBABLE",
+        FindingType::Indeterminate => "INDETERMINATE",
+    }
+}
+
+/// The REQ-006 §8 kind of a recommendation. `VERIFY_SERVER` and
+/// `VERIFY_FIREWALL` are REQ-only and have no mapping: the SD never produces
+/// them.
+pub fn requirement_recommendation_kind(kind: pcap_domain::RecommendationKind) -> &'static str {
+    use pcap_domain::RecommendationKind;
+    match kind {
+        RecommendationKind::FurtherInvestigation => "COLLECT_MORE_EVIDENCE",
+        // The REQ vocabulary splits endpoint checks into client and server;
+        // a single-point observer names the client side and says so.
+        RecommendationKind::VerifyEndpoint => "VERIFY_CLIENT",
+        RecommendationKind::VerifyNetworkPath => "VERIFY_NETWORK",
+        RecommendationKind::VerifyDns => "VERIFY_DNS",
+        RecommendationKind::VerifyTlsConfiguration => "VERIFY_TLS",
+        RecommendationKind::VerifyApplication => "VERIFY_APPLICATION",
+        RecommendationKind::ImproveCapture => "VERIFY_CAPTURE",
+    }
+}
+
+fn hypothesis_row(
+    hypothesis: &pcap_domain::FaultHypothesis,
+    ranking: Option<&pcap_domain::HypothesisRankingEntry>,
+) -> HypothesisRow {
+    HypothesisRow {
+        hypothesis_id: hypothesis.id.as_str().to_owned(),
+        template_rule: hypothesis.template_rule.map(str::to_owned),
+        fault_domain: hypothesis.fault_domain.as_str().to_owned(),
+        root_cause_category: hypothesis.root_cause_category.as_str().to_owned(),
+        title: hypothesis.title.clone(),
+        description: hypothesis.description.clone(),
+        status: hypothesis.status.as_str().to_owned(),
+        confidence: hypothesis.confidence.as_str().to_owned(),
+        supporting_evidence: hypothesis
+            .supporting_evidence
+            .iter()
+            .map(|id| id.as_str().to_owned())
+            .collect(),
+        contradicting_evidence: hypothesis
+            .contradicting_evidence
+            .iter()
+            .map(|id| id.as_str().to_owned())
+            .collect(),
+        missing_evidence: hypothesis.missing_evidence.clone(),
+        assumptions: hypothesis.assumptions.clone(),
+        rank: ranking.map(|row| row.rank as u64),
+        net_score: ranking.map(|row| row.net_score),
+        selected: ranking.is_some_and(|row| row.selected),
+    }
+}
+
+fn diagnostic_finding_row(finding: &pcap_domain::FaultFinding) -> DiagnosticFindingRow {
+    DiagnosticFindingRow {
+        finding_id: finding.finding_id.as_str().to_owned(),
+        title: finding.title.clone(),
+        symptom: finding.symptom.clone(),
+        conclusion: finding.conclusion.clone(),
+        fault_domain: finding.fault_domain.as_str().to_owned(),
+        requirement_fault_domain: requirement_fault_domain(finding.fault_domain).to_owned(),
+        finding_type: finding.finding_type.as_str().to_owned(),
+        requirement_status: requirement_finding_status(finding.finding_type).to_owned(),
+        severity: finding.severity.as_str().to_owned(),
+        confidence: finding.confidence_level.as_str().to_owned(),
+        primary_hypothesis_id: finding
+            .primary_hypothesis_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+        alternative_hypotheses: finding
+            .alternative_hypotheses
+            .iter()
+            .map(|id| id.as_str().to_owned())
+            .collect(),
+        supporting_evidence: finding
+            .supporting_evidence
+            .iter()
+            .map(|id| id.as_str().to_owned())
+            .collect(),
+        contradicting_evidence: finding
+            .contradicting_evidence
+            .iter()
+            .map(|id| id.as_str().to_owned())
+            .collect(),
+        indeterminate_reason: finding
+            .indeterminate_reason
+            .map(|reason| reason.as_str().to_owned()),
+    }
+}
+
+fn recommendation_row(recommendation: &pcap_domain::Recommendation) -> RecommendationRow {
+    RecommendationRow {
+        kind: recommendation.kind.as_str().to_owned(),
+        requirement_kind: requirement_recommendation_kind(recommendation.kind).to_owned(),
+        description: recommendation.description.clone(),
+        linked_evidence: recommendation
+            .linked_evidence
+            .iter()
+            .map(|id| id.as_str().to_owned())
+            .collect(),
+    }
+}
+
+/// What a diagnosis page adds to its rows: the hypotheses it ranked, the
+/// timeline its claims point into, the evidence it cites, the recommendations
+/// the page's conclusions carry, and the overall status in both vocabularies.
+/// Hypotheses, timeline and citations are run-level facts a page never
+/// truncates; recommendations keep to the page's rows like detection findings
+/// do.
+fn diagnosis_extras(
+    outcome: &pcap_application::DiagnosisOutcome,
+    page: &[pcap_domain::FaultFinding],
+) -> ReportExtras {
+    let ranked = |id: &pcap_domain::HypothesisId| {
+        outcome
+            .result
+            .hypothesis_ranking
+            .iter()
+            .find(|row| &row.hypothesis_id == id)
+    };
+    let recommendations: Vec<RecommendationRow> = page
+        .iter()
+        .flat_map(|finding| &finding.recommendations)
+        .map(recommendation_row)
+        .collect();
+    let mut limitations = outcome
+        .limitations
+        .iter()
+        .map(|limitation| format!("{}: {}", limitation.kind.as_str(), limitation.explanation))
+        .collect::<Vec<String>>();
+    limitations.extend(
+        outcome
+            .context
+            .diagnostic_limitations
+            .iter()
+            .map(|limitation| format!("{}: {}", limitation.kind.as_str(), limitation.explanation)),
+    );
+    let requirement_status = outcome.result.primary_finding.as_ref().map_or_else(
+        || {
+            // No conclusion was formed: a rejected primary candidate answers
+            // REJECTED, and anything else stays honestly INDETERMINATE.
+            if outcome
+                .hypotheses
+                .iter()
+                .any(|hypothesis| hypothesis.status.as_str() == "REJECTED")
+            {
+                "REJECTED"
+            } else {
+                "INDETERMINATE"
+            }
+        },
+        |finding| requirement_finding_status(finding.finding_type),
+    );
+    let requirement_fault_domain = outcome
+        .result
+        .primary_finding
+        .as_ref()
+        .map_or("UNKNOWN", |finding| {
+            requirement_fault_domain(finding.fault_domain)
+        });
+    ReportExtras {
+        findings: outcome
+            .context
+            .anomaly_findings
+            .iter()
+            .map(finding_row)
+            .collect(),
+        limitations,
+        hypotheses: Some(
+            outcome
+                .hypotheses
+                .iter()
+                .map(|hypothesis| hypothesis_row(hypothesis, ranked(&hypothesis.id)))
+                .collect(),
+        ),
+        timeline: Some(
+            outcome
+                .timeline_refs
+                .iter()
+                .map(|event_id| TimelineEventRefRow {
+                    event_id: event_id.as_str().to_owned(),
+                })
+                .collect(),
+        ),
+        evidence_refs: Some(
+            outcome
+                .citations
+                .iter()
+                .map(|(evidence_id, reference)| DiagnosisEvidenceRow {
+                    evidence_id: evidence_id.as_str().to_owned(),
+                    capture_id: reference.capture_id().to_owned(),
+                    packet_number: reference.packet_number(),
+                    frame_range: reference.frame_range().map(|(first, last)| [first, last]),
+                })
+                .collect(),
+        ),
+        recommendations: Some(recommendations),
+        overall_status: Some(outcome.result.overall_status.as_str().to_owned()),
+        requirement_status: Some(requirement_status.to_owned()),
+        requirement_fault_domain: Some(requirement_fault_domain.to_owned()),
+        ..ReportExtras::default()
     }
 }
 
 /// The sections only a detection report has, gathered so the other analyses
-/// keep the payload shape they had before anomalies existed.
+/// keep the payload shape they had before anomalies existed. The diagnosis
+/// sections ride the same pattern: absent for every analysis that has none,
+/// so the shapes the older analyses established stay byte-for-byte.
 #[derive(Default)]
 struct ReportExtras {
     summary: Option<DetectionSummaryData>,
@@ -595,6 +860,13 @@ struct ReportExtras {
     relations: Vec<AnomalyRelationRow>,
     findings: Vec<FindingRow>,
     limitations: Vec<String>,
+    hypotheses: Option<Vec<HypothesisRow>>,
+    timeline: Option<Vec<TimelineEventRefRow>>,
+    evidence_refs: Option<Vec<DiagnosisEvidenceRow>>,
+    recommendations: Option<Vec<RecommendationRow>>,
+    overall_status: Option<String>,
+    requirement_status: Option<String>,
+    requirement_fault_domain: Option<String>,
 }
 
 /// Findings one page may carry, so a bounded page stays bounded even when an
@@ -645,6 +917,7 @@ fn detection_extras(
             .collect(),
         findings,
         limitations,
+        ..ReportExtras::default()
     }
 }
 
@@ -1191,6 +1464,220 @@ mod tests {
         assert!(
             rendered.get("evidence_id").is_none() && rendered.get("reference").is_none(),
             "an absent locator is skipped, not printed as null: {rendered}"
+        );
+    }
+
+    /// The REQ vocabulary a REQ-speaking client reads is mapped from the SD
+    /// names the domain produces (PCAP-PLAN-001 §11.6): the mapping is the
+    /// contract, and every SD value must land somewhere.
+    #[test]
+    fn req_fault_domains_map_every_sd_value_once() {
+        use pcap_domain::FaultDomain;
+        let mapped = [
+            (FaultDomain::Client, "CLIENT"),
+            (FaultDomain::NetworkPath, "NETWORK"),
+            (FaultDomain::Dns, "DNS"),
+            (FaultDomain::TlsSecurity, "TLS_INFRASTRUCTURE"),
+            (FaultDomain::Server, "SERVER"),
+            (FaultDomain::Application, "APPLICATION"),
+            // The REQ table has no capture-quality domain; the honest name
+            // there is UNKNOWN (§11.6).
+            (FaultDomain::CaptureQuality, "UNKNOWN"),
+            (FaultDomain::Unknown, "UNKNOWN"),
+        ];
+        for (domain, expected) in mapped {
+            assert_eq!(requirement_fault_domain(domain), expected);
+        }
+    }
+
+    #[test]
+    fn req_finding_statuses_map_the_three_finding_types() {
+        use pcap_domain::FindingType;
+        assert_eq!(
+            requirement_finding_status(FindingType::ConfirmedWithinCapture),
+            "CONFIRMED"
+        );
+        assert_eq!(
+            requirement_finding_status(FindingType::StronglySupported),
+            "PROBABLE"
+        );
+        assert_eq!(
+            requirement_finding_status(FindingType::Indeterminate),
+            "INDETERMINATE"
+        );
+    }
+
+    #[test]
+    fn req_recommendation_kinds_map_every_sd_kind_once() {
+        use pcap_domain::RecommendationKind;
+        let mapped = [
+            (
+                RecommendationKind::FurtherInvestigation,
+                "COLLECT_MORE_EVIDENCE",
+            ),
+            (RecommendationKind::VerifyEndpoint, "VERIFY_CLIENT"),
+            (RecommendationKind::VerifyNetworkPath, "VERIFY_NETWORK"),
+            (RecommendationKind::VerifyDns, "VERIFY_DNS"),
+            (RecommendationKind::VerifyTlsConfiguration, "VERIFY_TLS"),
+            (RecommendationKind::VerifyApplication, "VERIFY_APPLICATION"),
+            (RecommendationKind::ImproveCapture, "VERIFY_CAPTURE"),
+        ];
+        for (kind, expected) in mapped {
+            assert_eq!(requirement_recommendation_kind(kind), expected);
+        }
+    }
+
+    /// A diagnosis page carries the run-level facts whole: the hypotheses it
+    /// ranked, the timeline its claims point into, the evidence it cites, and
+    /// the overall status in both vocabularies. A diagnosis without a primary
+    /// finding answers REJECTED when a candidate was rejected, and
+    /// INDETERMINATE otherwise — never a clean-looking absence.
+    #[test]
+    fn a_diagnosis_page_extras_carry_the_run_level_facts() {
+        let scope = pcap_domain::AnalysisScope::new("a.pcap");
+        let metadata =
+            pcap_domain::CaptureMetadata::from_analysis(&pcap_domain::AnalysisResult::new(
+                scope.clone(),
+                pcap_domain::PacketCount(10),
+                pcap_domain::PacketCount(0),
+                pcap_domain::TerminationReason::Exhausted,
+            ));
+        let diagnostic_id = pcap_domain::DiagnosticId::new("diag-0001").expect("valid id");
+        let mut hypothesis = pcap_domain::FaultHypothesis::new(
+            pcap_domain::HypothesisId::new("hyp-0001").expect("valid id"),
+            diagnostic_id.clone(),
+            "connectivity",
+            pcap_domain::FaultDomain::NetworkPath,
+            pcap_domain::RootCauseCategory::Reachability,
+            "路径不可达",
+            "TCP SYN 未得到任何应答，网络路径可能不可达",
+            pcap_domain::GenerationMethod::RuleBased,
+            pcap_domain::Timestamp::unknown(),
+        )
+        .expect("valid hypothesis");
+        hypothesis.status = pcap_domain::HypothesisStatus::Rejected;
+        let outcome = pcap_application::DiagnosisOutcome {
+            result: {
+                let mut result = pcap_domain::DiagnosticResult::new(diagnostic_id, scope);
+                result.hypothesis_ranking = vec![pcap_domain::HypothesisRankingEntry {
+                    hypothesis_id: hypothesis.id.clone(),
+                    rank: 1,
+                    net_score: -2,
+                    selected: true,
+                }];
+                result
+            },
+            context: pcap_domain::DiagnosticContext::new(
+                pcap_domain::DiagnosticId::new("diag-0001").expect("valid id"),
+                "a.pcap",
+                metadata,
+                pcap_domain::AnalysisScope::new("a.pcap"),
+            )
+            .expect("valid context"),
+            clusters: Vec::new(),
+            hypotheses: vec![hypothesis],
+            verdicts: Vec::new(),
+            fault_events: Vec::new(),
+            findings: Vec::new(),
+            timeline_refs: vec![pcap_domain::TimelineEventId::new("evt-0001").expect("valid id")],
+            limitations: vec![pcap_domain::DiagnosticLimitation::new(
+                pcap_domain::DiagnosticLimitationKind::UnidirectionalOnly,
+                "捕获仅覆盖单方向流量",
+            )
+            .expect("valid limitation")],
+            citations: vec![(
+                pcap_domain::EvidenceId::new("evd-00001").expect("valid id"),
+                pcap_domain::EvidenceRef::new("a.pcap", 9).expect("citable"),
+            )],
+            summary: "诊断未形成结论".to_owned(),
+            settings: pcap_application::DiagnosticSettings {
+                rule_provider_version: "rules/test".to_owned(),
+                policy_version: "policy/test".to_owned(),
+                limits: pcap_ports::DiagnosticLimits::spec(),
+            },
+        };
+        let extras = diagnosis_extras(&outcome, &[]);
+        // The run judged nothing, so the SD layer answers NO_ANOMALY_OBSERVED
+        // while the REQ derivation answers REJECTED from the rejected
+        // candidate: two vocabularies, two honest answers.
+        assert_eq!(
+            extras.overall_status.as_deref(),
+            Some("NO_ANOMALY_OBSERVED")
+        );
+        assert_eq!(extras.requirement_status.as_deref(), Some("REJECTED"));
+        assert_eq!(extras.requirement_fault_domain.as_deref(), Some("UNKNOWN"));
+        let hypotheses = extras.hypotheses.expect("hypotheses present");
+        assert_eq!(hypotheses.len(), 1);
+        assert_eq!(hypotheses[0].status, "REJECTED");
+        assert_eq!(hypotheses[0].net_score, Some(-2));
+        assert_eq!(hypotheses[0].rank, Some(1));
+        assert!(hypotheses[0].selected);
+        let timeline = extras.timeline.expect("timeline present");
+        assert_eq!(timeline.len(), 1);
+        assert_eq!(timeline[0].event_id, "evt-0001");
+        let evidence = extras.evidence_refs.expect("citations present");
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0].evidence_id, "evd-00001");
+        assert_eq!(evidence[0].packet_number, 9);
+        let limitations = &extras.limitations;
+        assert!(
+            limitations
+                .iter()
+                .any(|line| line.contains("UNIDIRECTIONAL_ONLY")),
+            "the structured limitation is rendered with its kind: {limitations:?}"
+        );
+        let recommendations = extras.recommendations.expect("present even when empty");
+        assert!(recommendations.is_empty(), "no conclusion carries none");
+        assert!(
+            extras.findings.is_empty(),
+            "no detection findings were given"
+        );
+    }
+
+    /// Without a rejected candidate, a diagnosis that reached no conclusion
+    /// answers INDETERMINATE rather than REJECTED — an absent conclusion is
+    /// never dressed up as a refuted one.
+    #[test]
+    fn an_unconcluded_diagnosis_without_a_rejected_candidate_stays_indeterminate() {
+        let scope = pcap_domain::AnalysisScope::new("a.pcap");
+        let metadata =
+            pcap_domain::CaptureMetadata::from_analysis(&pcap_domain::AnalysisResult::new(
+                scope.clone(),
+                pcap_domain::PacketCount(1),
+                pcap_domain::PacketCount(0),
+                pcap_domain::TerminationReason::Exhausted,
+            ));
+        let diagnostic_id = pcap_domain::DiagnosticId::new("diag-0002").expect("valid id");
+        let outcome = pcap_application::DiagnosisOutcome {
+            result: pcap_domain::DiagnosticResult::new(diagnostic_id, scope),
+            context: pcap_domain::DiagnosticContext::new(
+                pcap_domain::DiagnosticId::new("diag-0002").expect("valid id"),
+                "a.pcap",
+                metadata,
+                pcap_domain::AnalysisScope::new("a.pcap"),
+            )
+            .expect("valid context"),
+            clusters: Vec::new(),
+            hypotheses: Vec::new(),
+            verdicts: Vec::new(),
+            fault_events: Vec::new(),
+            findings: Vec::new(),
+            timeline_refs: Vec::new(),
+            limitations: Vec::new(),
+            citations: Vec::new(),
+            summary: String::new(),
+            settings: pcap_application::DiagnosticSettings {
+                rule_provider_version: "rules/test".to_owned(),
+                policy_version: "policy/test".to_owned(),
+                limits: pcap_ports::DiagnosticLimits::spec(),
+            },
+        };
+        let extras = diagnosis_extras(&outcome, &[]);
+        assert_eq!(extras.requirement_status.as_deref(), Some("INDETERMINATE"));
+        assert_eq!(extras.requirement_fault_domain.as_deref(), Some("UNKNOWN"));
+        assert_eq!(
+            extras.overall_status.as_deref(),
+            Some("NO_ANOMALY_OBSERVED")
         );
     }
 }

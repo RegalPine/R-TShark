@@ -1,16 +1,20 @@
-//! Asynchronous analyses: `flow_analyze` and `session_analyze` run here, and
-//! `task_get_status` and `task_cancel` read and stop them.
+//! Asynchronous analyses: `flow_analyze` and `session_analyze` run here,
+//! `troubleshooting_analyze` joins them (A4.11), and `task_get_status` and
+//! `task_cancel` read and stop them.
 //!
 //! The service only hands a task body to the registry; the registry owns the
 //! state machine and the cancellation token. Because the body passes that token
 //! to the engine port, cancelling a task is what makes the engine's child
 //! process be terminated and reaped rather than abandoned.
 use crate::detection::AnomalyService;
+use crate::diagnosis::{DiagnosticService, SnapshotFacts};
 use crate::execution::registry::{TaskRegistry, TaskReport, TaskResult};
 use crate::services::flow::{FlowAnalysis, FlowService};
 use crate::services::session::{SessionAnalysis, SessionService};
-use pcap_contracts::{AnomalyRequest, FlowRequest, SessionRequest};
-use pcap_ports::AnalysisError;
+use pcap_contracts::{AnomalyRequest, FlowRequest, SessionRequest, TroubleshootingRequest};
+use pcap_domain::CaptureMetadata;
+use pcap_ports::{AnalysisError, DiagnosticPolicyProvider, HypothesisRuleProvider};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,6 +30,15 @@ pub struct TaskService {
     flows: Arc<FlowService>,
     sessions: Arc<SessionService>,
     anomalies: Arc<AnomalyService>,
+    /// The generation rules the diagnosis arms (DR-020: infrastructure owns
+    /// the registration, application only calls it through the port).
+    diagnosis_rules: Option<Arc<dyn HypothesisRuleProvider>>,
+    /// The scoring policy the diagnosis weighs with (DR-020).
+    diagnosis_policy: Option<Arc<dyn DiagnosticPolicyProvider>>,
+    /// Diagnoses admitted at once (PCAP-SD-006 §16.2); the composition root
+    /// sets it from `[diagnostic] max_concurrent_diagnostics`.
+    max_concurrent_diagnostics: usize,
+    active_diagnoses: Arc<AtomicU64>,
 }
 
 impl TaskService {
@@ -40,7 +53,26 @@ impl TaskService {
             flows,
             sessions,
             anomalies,
+            diagnosis_rules: None,
+            diagnosis_policy: None,
+            max_concurrent_diagnostics: 0,
+            active_diagnoses: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Wires the diagnosis intelligence in (PCAP-SD-006 §14.3, DR-020). A
+    /// service without it refuses `start_diagnosis` instead of silently
+    /// degrading: a wiring omission is an error, not a weaker answer.
+    pub fn with_diagnosis(
+        mut self,
+        rules: Arc<dyn HypothesisRuleProvider>,
+        policy: Arc<dyn DiagnosticPolicyProvider>,
+        max_concurrent_diagnostics: usize,
+    ) -> Self {
+        self.diagnosis_rules = Some(rules);
+        self.diagnosis_policy = Some(policy);
+        self.max_concurrent_diagnostics = max_concurrent_diagnostics;
+        self
     }
 
     pub fn registry(&self) -> &Arc<TaskRegistry> {
@@ -80,6 +112,104 @@ impl TaskService {
         let task_id = self.registry.start(move |cancel, progress| async move {
             let detection = anomalies.run(&request, cancel, Some(&progress)).await?;
             Ok(detection.completion())
+        })?;
+        Ok(TaskAccepted { task_id })
+    }
+
+    /// Accepts a troubleshooting diagnosis and starts it (PCAP-PLAN-001 A4.11).
+    ///
+    /// The task body judges the detection first, then reasons over its finished
+    /// facts (PCAP-SD-006 §3.1): the diagnosis never re-reads the capture, so a
+    /// client that cancels mid-flight stops the reading and the diagnosis never
+    /// starts on partial facts. Admission takes the stricter of
+    /// `[diagnostic] max_concurrent_diagnostics` and the registry's own bound.
+    pub fn start_diagnosis(
+        &self,
+        request: TroubleshootingRequest,
+    ) -> Result<TaskAccepted, AnalysisError> {
+        let (rules, policy) = match (&self.diagnosis_rules, &self.diagnosis_policy) {
+            (Some(rules), Some(policy)) => (Arc::clone(rules), Arc::clone(policy)),
+            _ => {
+                return Err(AnalysisError::Internal(
+                    "diagnosis is not assembled in this deployment".into(),
+                ))
+            }
+        };
+        if request.capture_id.trim().is_empty() {
+            return Err(AnalysisError::InvalidArgument(
+                "capture_id must not be empty".into(),
+            ));
+        }
+        let cap = self.max_concurrent_diagnostics.max(1);
+        if self.active_diagnoses.load(Ordering::SeqCst) >= cap as u64 {
+            return Err(AnalysisError::ResourceLimit(format!(
+                "concurrent diagnostics at the cap of {cap}"
+            )));
+        }
+        // 检测跑全量规则（诊断要看见全部异常）；会话分析提供关联维度。
+        let detection_request = crate::detection::DetectionRequest::from_request(
+            &AnomalyRequest::new(request.capture_id.clone())
+                .with_filter(request.display_filter.clone())
+                .with_time_range(request.time_range.clone())
+                .with_endpoint(request.endpoint.clone())
+                .with_record_limit(request.record_limit),
+        )?;
+        let session_request = SessionRequest::new(request.capture_id.clone())
+            .with_filter(request.display_filter.clone())
+            .with_time_range(request.time_range.clone())
+            .with_endpoint(request.endpoint.clone())
+            .with_record_limit(request.record_limit);
+        let anomalies = Arc::clone(&self.anomalies);
+        let sessions = Arc::clone(&self.sessions);
+        let active = Arc::clone(&self.active_diagnoses);
+        active.fetch_add(1, Ordering::SeqCst);
+        let task_id = self.registry.start(move |cancel, progress| async move {
+            let run = async {
+                let detection = anomalies
+                    .run(&detection_request, cancel.clone(), Some(&progress))
+                    .await?;
+                let analysis = sessions
+                    .run(&session_request, cancel.clone(), Some(&progress))
+                    .await?;
+                let snapshot = SnapshotFacts::from_detection(&detection)
+                    .with_sessions(&analysis.sessions)
+                    .with_exchanges(analysis.exchanges.as_ref());
+                let metadata = CaptureMetadata {
+                    records_total: detection
+                        .result
+                        .records_processed
+                        .get()
+                        .saturating_add(detection.result.records_failed.get()),
+                    records_failed: detection.result.records_failed.get(),
+                    completeness: detection.result.completeness,
+                    termination_reason: detection.result.termination_reason,
+                };
+                // 每次任务一个新管线：两次诊断不共享状态（§3.2）。同一条
+                // 快照以四个端口视图进入管线，与授权引擎的共享模式一致。
+                let snapshot = Arc::new(snapshot);
+                let service = DiagnosticService::new(
+                    Arc::clone(&snapshot) as Arc<dyn pcap_ports::AnomalyFindingProvider>,
+                    Arc::clone(&snapshot) as Arc<dyn pcap_ports::EvidenceProvider>,
+                    rules,
+                    policy,
+                )
+                .with_sessions(Arc::clone(&snapshot) as Arc<dyn pcap_ports::SessionProvider>)
+                .with_exchanges(
+                    Arc::clone(&snapshot) as Arc<dyn pcap_ports::ProtocolExchangeProvider>
+                );
+                let request = crate::diagnosis::DiagnosticRequest {
+                    capture_id: request.capture_id,
+                    capture_metadata: metadata,
+                };
+                service
+                    .run(request)
+                    .map_err(|failure| AnalysisError::Internal(failure.to_string()))
+            }
+            .await;
+            // 无论成败都释放一个诊断名额。
+            active.fetch_sub(1, Ordering::SeqCst);
+            let outcome = run?;
+            Ok(outcome.completion())
         })?;
         Ok(TaskAccepted { task_id })
     }
@@ -126,6 +256,16 @@ pub fn sessions_of(report: &TaskReport) -> Option<Arc<SessionAnalysis>> {
 pub fn anomalies_of(report: &TaskReport) -> Option<Arc<crate::detection::DetectionOutcome>> {
     match report.result.as_ref() {
         Some(TaskResult::Anomalies(outcome)) => Some(Arc::clone(outcome)),
+        _ => None,
+    }
+}
+
+/// The diagnosis outcome of a finished diagnosis task (PCAP-PLAN-001 A4.6).
+pub fn diagnosis_of(
+    report: &TaskReport,
+) -> Option<Arc<crate::execution::diagnosis::DiagnosisOutcome>> {
+    match report.result.as_ref() {
+        Some(TaskResult::Diagnosis(outcome)) => Some(Arc::clone(outcome)),
         _ => None,
     }
 }

@@ -1,9 +1,14 @@
-//! How far a fault hypothesis has been verified and how sure a conclusion is.
-//! A hypothesis that cannot be verified stays unverifiable rather than being
-//! dropped or promoted to a finding (PCAP-REQ-002 §3.3, PCAP-SD-005 §14.1).
+//! How far evidence has weighed on a hypothesis and how sure a conclusion is.
+//!
+//! `ValidationStatus` is the aggregate verdict of an evidence evaluation on
+//! one hypothesis (PCAP-PLAN-001 DR-019); the hypothesis lifecycle itself is
+//! `diagnosis::hypothesis::HypothesisStatus`. A hypothesis that cannot be
+//! verified stays unverifiable rather than being dropped or promoted to a
+//! finding (PCAP-REQ-002 §3.3, PCAP-SD-005 §14.1).
 use std::fmt;
 
-/// Verification states of a `FaultHypothesis` (PCAP-REQ-002 §3.3).
+/// The aggregate verdict an evidence evaluation reaches on one hypothesis
+/// (PCAP-PLAN-001 DR-019).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ValidationStatus {
     /// The hypothesis was generated and no evidence has weighed on it yet.
@@ -53,25 +58,38 @@ impl fmt::Display for ValidationStatus {
     }
 }
 
-/// Confidence band of a conclusion (PCAP-SD-005 §14.1).
+/// Confidence band of a conclusion (PCAP-SD-005 §14.1, PCAP-SD-006 §9.1).
 ///
 /// The score-to-band boundaries are engineering configuration, not a
 /// statistical calibration, so they are not stated here; the scoring that
-/// fills these bands arrives with A3.9 and A4.5.
+/// fills these bands arrived with A3.9 and is filled further by A4.5.
+///
+/// `Unassessable` means the current evidence cannot reasonably grade the
+/// conclusion at all. It never comes out of the score-to-band mapping and
+/// never takes part in score ordering: the `Low < Medium < High` ordering is
+/// only meaningful among the score bands (PCAP-PLAN-001 DR-019).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ConfidenceLevel {
     #[default]
     Low,
     Medium,
     High,
+    /// The current evidence cannot reasonably grade this conclusion
+    /// (PCAP-SD-006 §9.1).
+    Unassessable,
 }
 
 impl ConfidenceLevel {
+    /// The bands the scoring may produce; `Unassessable` is only stated
+    /// directly, never derived from a score.
+    pub const SCORE_BANDS: &'static [Self] = &[Self::Low, Self::Medium, Self::High];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::Unassessable => "unassessable",
         }
     }
 }
@@ -111,10 +129,27 @@ mod tests {
             ConfidenceLevel::Low,
             ConfidenceLevel::Medium,
             ConfidenceLevel::High,
+            ConfidenceLevel::Unassessable,
         ] {
             assert_eq!(level.to_string(), level.as_str());
         }
         assert!(ConfidenceLevel::High > ConfidenceLevel::Low);
+    }
+
+    #[test]
+    fn unassessable_never_enters_the_score_band_mapping() {
+        // The scoring may only produce the three bands; UNASSESSABLE is
+        // stated directly when evidence cannot grade a conclusion at all
+        // (PCAP-SD-006 §9.1, PCAP-PLAN-001 DR-019).
+        assert_eq!(ConfidenceLevel::SCORE_BANDS.len(), 3);
+        assert!(!ConfidenceLevel::SCORE_BANDS.contains(&ConfidenceLevel::Unassessable));
+        assert!(matches!(
+            ConfidenceLevel::SCORE_BANDS,
+            [
+                ConfidenceLevel::Low | ConfidenceLevel::Medium | ConfidenceLevel::High,
+                ..
+            ]
+        ));
     }
 
     #[test]

@@ -609,11 +609,38 @@ pub struct TaskResultData {
     pub relations: Vec<AnomalyRelationRow>,
     /// The findings the listed anomalies rest on, capped and stated when the
     /// cap binds. A finding is what cites frames, so this is the layer a client
-    /// needs to walk from a conclusion back to its evidence.
+    /// needs to walk from a conclusion back to its evidence. On a diagnosis
+    /// page these are the detection findings the diagnosis judged.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<FindingRow>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub limitations: Vec<String>,
+    /// The hypotheses a diagnosis ranked, absent for the analyses that have
+    /// none (PCAP-SD-006 §4.4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hypotheses: Option<Vec<HypothesisRow>>,
+    /// The timeline events a diagnosis's claims point into; the events
+    /// themselves are the timeline engine's, never re-told here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<Vec<TimelineEventRefRow>>,
+    /// The evidence a diagnosis cites, re-readable through `evidence_get`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence_refs: Option<Vec<DiagnosisEvidenceRow>>,
+    /// The recommendations the diagnosis tied to its findings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommendations: Option<Vec<RecommendationRow>>,
+    /// The diagnosis's overall status, in the SD vocabulary; absent for the
+    /// analyses that have no diagnosis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overall_status: Option<String>,
+    /// The REQ-006 §9.2 status derived from the primary finding (§11.6);
+    /// absent for the analyses that have no diagnosis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requirement_status: Option<String>,
+    /// The REQ-006 §3.1.2 domain derived from the primary finding (§11.6);
+    /// absent for the analyses that have no diagnosis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requirement_fault_domain: Option<String>,
 }
 
 /// How much a conclusion can be trusted, stated apart from how much it matters
@@ -802,6 +829,137 @@ pub struct AnomalyData {
     pub anomalies: Option<Vec<AnomalyRow>>,
     pub summary: Option<DetectionSummaryData>,
     pub coverage: Option<DetectionCoverageData>,
+    pub limitations: Vec<String>,
+}
+
+/// `troubleshooting_analyze` arguments: the diagnosis judges the finished
+/// detection over one scope (PCAP-REQ-006 §2, MCP-T12).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct TroubleshootingArgs {
+    #[schemars(description = "Capture identifier: a path relative to a configured capture root")]
+    pub capture_id: String,
+    #[schemars(description = "Wireshark display filter")]
+    pub display_filter: Option<String>,
+    #[schemars(description = "Left-closed, right-open time window")]
+    pub time_range: Option<TimeRangeArgs>,
+    #[schemars(description = "Restrict to one communication partner, ip[:port]")]
+    pub endpoint: Option<String>,
+    #[schemars(description = "How many records the caller agrees to have measured")]
+    pub record_limit: Option<u64>,
+}
+
+/// One candidate hypothesis of a diagnosis, with the lifecycle state the
+/// evidence verdict moved it to and the score context that ordered it
+/// (PCAP-SD-006 §4.4, §7.5): a score orders candidates, it is never a
+/// probability, and equal scores keep every candidate.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct HypothesisRow {
+    pub hypothesis_id: String,
+    /// The template that generated it, absent for manually built hypotheses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template_rule: Option<String>,
+    pub fault_domain: String,
+    pub root_cause_category: String,
+    pub title: String,
+    pub description: String,
+    /// `GENERATED`, `EVALUATING`, `SUPPORTED`, `WEAKENED`, `REJECTED`,
+    /// `INCONCLUSIVE`, `SELECTED` or `SUPERSEDED`.
+    pub status: String,
+    /// `low`, `medium`, `high` or `unassessable`: a confidence band, never a
+    /// probability (PCAP-SD-006 §9.1).
+    pub confidence: String,
+    pub supporting_evidence: Vec<String>,
+    pub contradicting_evidence: Vec<String>,
+    /// What the evaluation needed but could not observe.
+    pub missing_evidence: Vec<String>,
+    /// Assumptions the hypothesis rests on, stated explicitly.
+    pub assumptions: Vec<String>,
+    /// Position in the ranking, absent when the run never ranked it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank: Option<u64>,
+    /// `net_score = support − counter`: orders candidates, never a probability.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub net_score: Option<i64>,
+    /// Whether competition selected this hypothesis as the primary one.
+    pub selected: bool,
+}
+
+/// One diagnostic conclusion. The SD vocabulary travels with the REQ-006
+/// presentation names mapped beside it (PCAP-PLAN-001 §11.6): a client that
+/// speaks REQ names reads `requirement_*`, a client that speaks SD names
+/// reads the rest, and neither can mistake one for the other.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct DiagnosticFindingRow {
+    pub finding_id: String,
+    pub title: String,
+    pub symptom: String,
+    pub conclusion: String,
+    pub fault_domain: String,
+    /// The REQ-006 §3.1.2 domain name this fault domain maps to.
+    pub requirement_fault_domain: String,
+    /// `CONFIRMED_WITHIN_CAPTURE`, `STRONGLY_SUPPORTED` or `INDETERMINATE`.
+    pub finding_type: String,
+    /// The REQ-006 §9.2 status this finding type maps to.
+    pub requirement_status: String,
+    pub severity: String,
+    /// `low`, `medium`, `high` or `unassessable`.
+    pub confidence: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_hypothesis_id: Option<String>,
+    pub alternative_hypotheses: Vec<String>,
+    pub supporting_evidence: Vec<String>,
+    pub contradicting_evidence: Vec<String>,
+    /// Why the conclusion is INDETERMINATE, when it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indeterminate_reason: Option<String>,
+}
+
+/// One recommendation, stated in both vocabularies (§11.6): the SD kind it
+/// was formed from, and the REQ-006 §8 kind a REQ-speaking client expects.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RecommendationRow {
+    pub kind: String,
+    pub requirement_kind: String,
+    pub description: String,
+    pub linked_evidence: Vec<String>,
+}
+
+/// One timeline event a diagnosis's claims point into. A diagnosis reserves
+/// the reference; the timeline engine owns the event itself, so the row is
+/// the pointer and never a re-telling of the event.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct TimelineEventRefRow {
+    pub event_id: String,
+}
+
+/// One citation a diagnosis made, readable back through `evidence_get`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct DiagnosisEvidenceRow {
+    pub evidence_id: String,
+    pub capture_id: String,
+    pub packet_number: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_range: Option<[u32; 2]>,
+}
+
+/// `troubleshooting_analyze` payload: the accepted task, and the diagnosis it
+/// has not produced yet.
+///
+/// The seven report sections stay `null` rather than empty lists (the same
+/// rule `anomaly_detect` follows): nothing has been judged, and an empty list
+/// would claim the diagnosis found no hypothesis when it has not run at all.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct TroubleshootingData {
+    pub task_id: String,
+    pub status: String,
+    pub kind: String,
+    /// The detection findings the diagnosis judged.
+    pub anomalies: Option<Vec<FindingRow>>,
+    pub hypotheses: Option<Vec<HypothesisRow>>,
+    pub findings: Option<Vec<DiagnosticFindingRow>>,
+    pub timeline: Option<Vec<TimelineEventRefRow>>,
+    pub evidence_refs: Option<Vec<DiagnosisEvidenceRow>>,
+    pub recommendations: Option<Vec<RecommendationRow>>,
     pub limitations: Vec<String>,
 }
 
@@ -1022,12 +1180,65 @@ mod tests {
             relations: Vec::new(),
             findings: Vec::new(),
             limitations: Vec::new(),
+            hypotheses: None,
+            timeline: None,
+            evidence_refs: None,
+            recommendations: None,
+            overall_status: None,
+            requirement_status: None,
+            requirement_fault_domain: None,
         };
         let value = serde_json::to_value(&page).expect("serializable");
         assert!(
-            value.get("summary").is_none() && value.get("findings").is_none(),
+            value.get("summary").is_none()
+                && value.get("findings").is_none()
+                && value.get("hypotheses").is_none()
+                && value.get("requirement_status").is_none(),
             "an empty section is skipped, so older payloads keep their shape"
         );
+    }
+
+    #[test]
+    fn a_pending_troubleshooting_reports_nothing_as_null_not_as_empty() {
+        let data = TroubleshootingData {
+            task_id: "task-0001".to_owned(),
+            status: "running".to_owned(),
+            kind: "diagnosis".to_owned(),
+            ..TroubleshootingData::default()
+        };
+        let value = serde_json::to_value(&data).expect("serializable");
+        for field in [
+            "anomalies",
+            "hypotheses",
+            "findings",
+            "timeline",
+            "evidence_refs",
+            "recommendations",
+        ] {
+            assert!(
+                value[field].is_null(),
+                "{field} must stay null until the diagnosis has judged: {value}"
+            );
+        }
+        assert!(
+            value["limitations"]
+                .as_array()
+                .expect("a list, even an empty one")
+                .is_empty(),
+            "the pending answer states no limitation yet; the tool fills the reading pointer"
+        );
+    }
+
+    #[test]
+    fn a_troubleshooting_request_carries_only_the_documented_narrowing() {
+        let args: TroubleshootingArgs =
+            serde_json::from_str(r#"{"capture_id":"a.pcap","record_limit":1000}"#)
+                .expect("minimal");
+        assert_eq!(args.capture_id, "a.pcap");
+        assert_eq!(args.record_limit, Some(1_000));
+        assert!(args.display_filter.is_none());
+        assert!(args.time_range.is_none());
+        assert!(args.endpoint.is_none());
     }
 
     #[test]

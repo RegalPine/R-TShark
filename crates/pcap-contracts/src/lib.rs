@@ -7,6 +7,7 @@
 pub mod anomaly;
 pub mod capture;
 pub mod common;
+pub mod diagnosis;
 pub mod flow;
 pub mod packet;
 pub mod session;
@@ -15,6 +16,7 @@ pub mod statistics;
 pub use anomaly::{AnomalyRequest, EvidenceRequest};
 pub use capture::CaptureRequest;
 pub use common::{EndpointSelector, PageRequest, TaskRequest, TimeRange};
+pub use diagnosis::TroubleshootingRequest;
 pub use flow::{FlowRequest, GROUP_BY_FIVE_TUPLE};
 pub use packet::{PacketDetailRequest, PacketPageRequest};
 pub use session::SessionRequest;

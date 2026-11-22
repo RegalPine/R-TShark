@@ -11,8 +11,10 @@
 //! reports the coverage it measured: how many records were read, how many
 //! failed to decode and why the reading stopped.
 pub mod detection;
+pub mod diagnosis;
 pub mod error;
 pub mod execution;
+pub mod report;
 pub mod services;
 
 pub use detection::{
@@ -20,8 +22,13 @@ pub use detection::{
     DetectionOutcome, DetectionRequest, DetectionSummary, EvaluationContext, EvidenceCitation,
     RuleCoverage, RuleOutcome, RuleStatus, SeverityAssessor, SkipReason,
 };
+pub use diagnosis::{
+    correlate, CorrelationCluster, CorrelationDimension, DiagnosticRequest, DiagnosticService,
+    EvidenceVerdict,
+};
 pub use error::{domain_error, from_domain};
 pub use execution::detection::{analyse_anomalies, count_severity};
+pub use execution::diagnosis::{DiagnosisOutcome, DiagnosticSettings};
 pub use execution::exchange::{
     analyse_exchanges, ExchangeAnalysisOutcome, ExchangeConfig, ExchangeIssue,
 };
@@ -43,7 +50,9 @@ pub use services::flow::{FlowAnalysis, FlowService};
 pub use services::packet::{PacketPage, PacketService};
 pub use services::session::{SessionAnalysis, SessionBreakdown, SessionService};
 pub use services::statistics::{StatisticsService, TrafficStatistics};
-pub use services::task::{anomalies_of, flows_of, sessions_of, TaskAccepted, TaskService};
+pub use services::task::{
+    anomalies_of, diagnosis_of, flows_of, sessions_of, TaskAccepted, TaskService,
+};
 pub use services::{
     AggregateLimits, RequestScope, DEFAULT_RECORD_BUDGET, MAX_FILTER_BYTES, MAX_OFFSET,
     MAX_PAGE_WINDOW,

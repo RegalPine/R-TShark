@@ -12,10 +12,12 @@ use pcap_application::{
     PacketService, SessionService, StatisticsService, TaskRegistry, TaskService,
     DEFAULT_CANCEL_GRACE, DEFAULT_MAX_TASKS, MAX_OFFSET,
 };
+use pcap_infrastructure::diagnosis::{BuiltinHypothesisRules, WeightedScoringPolicy};
 use pcap_infrastructure::{
     AppConfig, MemoryEvidenceRepository, RegistryError, RuleRegistry, RuleSet,
 };
 use pcap_mcp::{Bounds, Handlers, PcapMcp, Services};
+use pcap_ports::DiagnosticLimits;
 use pcap_ports::{
     AnalysisError, CaptureInfoPort, CaptureMetadataReader, PacketAnalyzer, PacketDetailAnalyzer,
     PacketObservationAnalyzer,
@@ -97,15 +99,28 @@ pub async fn build(config: &AppConfig) -> Result<Application, CompositionError> 
             .with_limits(limits)
             .with_evidence(Arc::clone(&evidence)),
     );
-    let tasks = Arc::new(TaskService::new(
-        Arc::new(TaskRegistry::with_limits(
-            DEFAULT_MAX_TASKS,
-            grace(config, DEFAULT_CANCEL_GRACE),
-        )),
-        flows,
-        Arc::clone(&sessions),
-        anomalies,
-    ));
+    // Diagnosis rides the same task registry (R-07: one Stage, not a second
+    // path): the built-in templates generate the candidates, the weighted
+    // scoring policy judges them, and the `[diagnostic]` bounds become the
+    // run's limits and the admission cap `start_diagnosis` enforces.
+    let tasks = Arc::new(
+        TaskService::new(
+            Arc::new(TaskRegistry::with_limits(
+                DEFAULT_MAX_TASKS,
+                grace(config, DEFAULT_CANCEL_GRACE),
+            )),
+            flows,
+            Arc::clone(&sessions),
+            anomalies,
+        )
+        .with_diagnosis(
+            Arc::new(BuiltinHypothesisRules),
+            Arc::new(WeightedScoringPolicy::with_limits(diagnostic_limits(
+                config,
+            ))),
+            config.diagnostic.max_concurrent_diagnostics as usize,
+        ),
+    );
     let server = PcapMcp::new(Services {
         handlers: Handlers {
             packets,
@@ -226,6 +241,19 @@ fn limits(config: &AppConfig) -> AggregateLimits {
         max_page_size: page,
         max_offset: MAX_OFFSET,
         ..AggregateLimits::default()
+    }
+}
+
+/// The `[diagnostic]` bounds a diagnosis run executes under (PCAP-SD-006
+/// §16.2): the same five keys the policy clamps further to its own spec max.
+fn diagnostic_limits(config: &AppConfig) -> DiagnosticLimits {
+    let diagnostic = &config.diagnostic;
+    DiagnosticLimits {
+        max_hypotheses: diagnostic.max_hypotheses as usize,
+        max_evidence_per_hypothesis: diagnostic.max_evidence_per_hypothesis as usize,
+        max_timeline_events: diagnostic.max_timeline_events as usize,
+        max_diagnostic_duration_seconds: diagnostic.max_diagnostic_duration_seconds,
+        max_concurrent_diagnostics: diagnostic.max_concurrent_diagnostics as usize,
     }
 }
 

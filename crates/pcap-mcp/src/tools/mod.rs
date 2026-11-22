@@ -1,4 +1,4 @@
-//! The eleven tools of the first-phase tool set.
+//! The twelve tools of the first-phase tool set.
 //!
 //! A handler does exactly three things: turn raw arguments into a contract
 //! request, hand it to the use case with a cancellation token, and render the
@@ -8,7 +8,7 @@
 use crate::dto::{
     AnomalyArgs, AnomalyData, ApiError, CaptureInfoArgs, Coverage, EvidenceArgs, FlowArgs,
     PacketDetailArgs, PacketPageArgs, RequestShell, SessionArgs, StatisticsArgs, TaskAcceptedData,
-    TaskArgs, TimeRangeArgs,
+    TaskArgs, TimeRangeArgs, TroubleshootingArgs, TroubleshootingData,
 };
 use crate::mapper::{self, error};
 use crate::PcapMcp;
@@ -16,7 +16,7 @@ use pcap_application::TaskAccepted;
 use pcap_contracts::{
     AnomalyRequest, CaptureRequest, EndpointSelector, EvidenceRequest, FlowRequest,
     PacketDetailRequest, PacketPageRequest, PageRequest, SessionRequest, StatisticsRequest,
-    TimeRange,
+    TimeRange, TroubleshootingRequest,
 };
 use pcap_ports::AnalysisError;
 use rmcp::{
@@ -304,6 +304,41 @@ impl PcapMcp {
         })
         .await
     }
+
+    /// MCP-T12: diagnosis over a scope, accepted as a task.
+    #[tool(
+        description = "Start a task that diagnoses the finished detection of one scope: it correlates the anomalies, generates hypotheses from the built-in templates, weighs the evidence for and against each one, and reports localized conclusions with the limitations that bound them. Returns the task identifier immediately; the hypotheses, findings, timeline, evidence and recommendations are read from the task result resource once it finishes, and stay null until the diagnosis has judged. A conclusion the capture cannot support is reported as INDETERMINATE with its reason, never guessed."
+    )]
+    async fn troubleshooting_analyze(
+        &self,
+        Parameters(args): Parameters<TroubleshootingArgs>,
+    ) -> Rendered {
+        let shell = RequestShell::new();
+        let subject = args.capture_id.clone();
+        let partner = args.endpoint.clone();
+        let request = TroubleshootingRequest::new(subject.clone())
+            .with_filter(args.display_filter)
+            .with_time_range(window(args.time_range))
+            .with_endpoint(selector(partner.clone()))
+            .with_record_limit(args.record_limit);
+        // A name the pipeline cannot act on is refused here, before any record
+        // is read, rather than answered with a clean-looking empty report.
+        let accepted = self.handlers().tasks.start_diagnosis(request);
+        self.answer(
+            "troubleshooting_analyze",
+            &shell,
+            &subject,
+            partner.as_deref(),
+            &accepted,
+            |task| {
+                (
+                    Coverage::unmeasured("unknown"),
+                    pending_troubleshooting(task),
+                )
+            },
+        )
+        .await
+    }
 }
 
 impl crate::PcapMcp {
@@ -472,6 +507,37 @@ fn pending_detection(task: &TaskAccepted) -> AnomalyData {
                 task.task_id
             ),
             "anomalies, summary and coverage are null, not empty: no rule has reported".to_owned(),
+        ],
+    }
+}
+
+/// What `troubleshooting_analyze` answers when it accepts: the task, and the
+/// diagnosis it has not produced yet.
+///
+/// The seven report sections stay `null` rather than empty lists. Nothing has
+/// been judged at this point, and an empty list would claim the diagnosis
+/// reached no hypothesis when it has not run at all (PCAP-SD-006 §18.2's rule,
+/// carried over: an absence is only claimed once something has judged).
+fn pending_troubleshooting(task: &TaskAccepted) -> TroubleshootingData {
+    TroubleshootingData {
+        task_id: task.task_id.clone(),
+        status: "running".to_owned(),
+        kind: "diagnosis".to_owned(),
+        anomalies: None,
+        hypotheses: None,
+        findings: None,
+        timeline: None,
+        evidence_refs: None,
+        recommendations: None,
+        limitations: vec![
+            format!(
+                "the diagnosis has been accepted but has judged nothing yet, so read the report \
+                 from pcap://tasks/{}/result",
+                task.task_id
+            ),
+            "anomalies, hypotheses, findings, timeline, evidence_refs and recommendations are \
+             null, not empty: the diagnosis has not judged"
+                .to_owned(),
         ],
     }
 }
